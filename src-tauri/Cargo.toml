@@ -1,0 +1,22 @@
+[package]
+name = "sebastian"
+version = "0.1.0"
+description = "Sebastian desktop sidecar app"
+authors = ["Sebastian contributors"]
+edition = "2021"
+
+[lib]
+name = "sebastian_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["protocol-asset"] }
+tauri-plugin-clipboard-manager = "2"
+arboard = "3.6.1"
+image = { version = "0.25.10", default-features = false, features = ["bmp", "gif", "jpeg", "png", "webp"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+time = "=0.3.36"
