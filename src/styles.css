@@ -107,6 +107,13 @@ textarea {
   grid-template-columns: minmax(0, 1fr) auto;
 }
 
+.searchActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  justify-content: flex-end;
+}
+
 .searchBox {
   align-items: center;
   background: #ffffff;
@@ -195,14 +202,25 @@ textarea {
   font-size: 0.66rem;
 }
 
-.resultTags,
-.emptyText {
+.resultTags {
   color: #66727d;
   flex: 0 1 36%;
   font-size: 0.66rem;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.emptyText {
+  color: #66727d;
+  font-size: 0.66rem;
+  margin: 7px 5px;
+  overflow-wrap: anywhere;
+}
+
+.listMessage {
+  margin: 7px 5px;
+  overflow-wrap: anywhere;
 }
 
 .resultPreview {
@@ -317,13 +335,6 @@ textarea {
 .documentPreviewPanel {
   display: grid;
   gap: 5px;
-}
-
-.pathPreview {
-  color: #52616d;
-  font-size: 0.68rem;
-  margin: 0;
-  overflow-wrap: anywhere;
 }
 
 .errorText {
@@ -569,9 +580,8 @@ textarea {
   color: #5f6e79;
   font-size: 0.68rem;
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
 }
 
 .agentAnswerTextarea {

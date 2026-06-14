@@ -6,4 +6,10 @@ sebastian-*.png
 src-tauri/target/
 src-tauri/gen/
 
+# Installer and packaged app artifacts
+*.msi
+*.exe
+*.app
+*.dmg
+
 *.log

@@ -103,7 +103,7 @@ describe("App", () => {
       }
 
       if (command === "codex_agent_diagnostics") {
-        return Promise.resolve("Codex接続の準備ができています。");
+        return Promise.resolve("Codex接続の準備ができています。\n使用中: C:\\Users\\teacher\\AppData\\Roaming\\npm\\codex.cmd");
       }
 
       return Promise.resolve(null);
@@ -194,7 +194,7 @@ describe("App", () => {
     expect(within(preview).getByText("Biology")).toBeInTheDocument();
     expect(within(preview).getByText(".pdf")).toBeInTheDocument();
     expect(within(preview).getByText(new Date(samplePdfDocument.modifiedAt).toLocaleDateString("ja-JP"))).toBeInTheDocument();
-    expect(within(preview).getByText("C:\\Docs\\Biology")).toBeInTheDocument();
+    expect(within(preview).queryByText("C:\\Docs\\Biology")).not.toBeInTheDocument();
 
     fireEvent.click(within(preview).getByRole("button", { name: "外部で開く" }));
 
@@ -203,6 +203,39 @@ describe("App", () => {
         filePath: "C:\\Docs\\Biology\\photosynthesis.pdf"
       })
     );
+  });
+
+  it("moves the selected document result with ArrowDown and ArrowUp", async () => {
+    window.localStorage.setItem(
+      "sebastian.documentFolders.v0",
+      JSON.stringify([{ id: "C:\\Docs", path: "C:\\Docs", addedAt: "2026-06-12T00:00:00.000Z" }])
+    );
+    tauriCoreMock.invoke.mockImplementation((command: string) => {
+      if (command === "scan_image_folder") {
+        return Promise.resolve([]);
+      }
+
+      if (command === "scan_document_folder") {
+        return Promise.resolve([samplePdfDocument, sampleDocxDocument]);
+      }
+
+      return Promise.resolve(null);
+    });
+    render(<App />);
+    await waitForInitialAppLoad();
+
+    fireEvent.change(screen.getByRole("combobox", { name: "検索対象" }), { target: { value: "documents" } });
+
+    const searchPanel = screen.getByRole("region", { name: "候補検索" });
+    expect(await within(getPreviewSection()).findByRole("heading", { name: "photosynthesis.pdf" })).toBeInTheDocument();
+
+    fireEvent.keyDown(searchPanel, { key: "ArrowDown" });
+
+    expect(await within(getPreviewSection()).findByRole("heading", { name: "edo-print.docx" })).toBeInTheDocument();
+
+    fireEvent.keyDown(searchPanel, { key: "ArrowUp" });
+
+    expect(await within(getPreviewSection()).findByRole("heading", { name: "photosynthesis.pdf" })).toBeInTheDocument();
   });
 
   it("shows a short document open error when the OS command fails", async () => {
@@ -370,7 +403,7 @@ describe("App", () => {
       }
 
       if (command === "codex_agent_diagnostics") {
-        return Promise.resolve("Codex接続の準備ができています。");
+        return Promise.resolve("Codex接続の準備ができています。\n使用中: C:\\Users\\teacher\\AppData\\Roaming\\npm\\codex.cmd");
       }
 
       return Promise.resolve(null);
@@ -382,8 +415,45 @@ describe("App", () => {
     expect(screen.getByRole("button", { name: "診断" })).not.toBeDisabled();
     fireEvent.click(screen.getByRole("button", { name: "診断" }));
 
-    expect(await screen.findByText("Codex接続の準備ができています。")).toBeInTheDocument();
+    await waitFor(() =>
+      expect(screen.getByRole("status")).toHaveTextContent(
+        "Codex接続の準備ができています。 使用中: C:\\Users\\teacher\\AppData\\Roaming\\npm\\codex.cmd"
+      )
+    );
     expect(tauriCoreMock.invoke).toHaveBeenCalledWith("codex_agent_diagnostics");
+  });
+
+  it("shows the Codex connection guidance returned from the AGENT adapter", async () => {
+    tauriCoreMock.invoke.mockImplementation((command: string) => {
+      if (command === "scan_image_folder") {
+        return Promise.resolve([]);
+      }
+
+      if (command === "codex_agent_turn") {
+        return Promise.reject(
+          "Codex App Serverに接続できませんでした。\ncodex CLIがインストール済みか、ログイン済みかを確認してください。\n診断ボタンで検出状況を確認できます。"
+        );
+      }
+
+      return Promise.resolve(null);
+    });
+    const consoleError = vi.spyOn(console, "error").mockImplementation(() => undefined);
+
+    try {
+      render(<App />);
+      await waitForInitialAppLoad();
+      fireEvent.click(screen.getByRole("button", { name: "AGENT" }));
+      fireEvent.change(screen.getByRole("textbox", { name: "AGENT入力" }), {
+        target: { value: "光合成の問いを作って" }
+      });
+      fireEvent.click(screen.getByRole("button", { name: "送信" }));
+
+      expect(await screen.findByText(/codex CLIがインストール済みか/)).toBeInTheDocument();
+      expect(screen.getByText(/診断ボタンで検出状況を確認できます/)).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "送信" })).not.toBeDisabled();
+    } finally {
+      consoleError.mockRestore();
+    }
   });
 
   it("passes the selected reasoning effort to Codex as the app-server effort value", async () => {
@@ -483,7 +553,8 @@ describe("App", () => {
 
       failAgentResponse(new Error("connection failed"));
 
-      expect(await screen.findByText("AGENT応答に失敗しました")).toBeInTheDocument();
+      expect(await screen.findByText(/Codex App Serverに接続できませんでした/)).toBeInTheDocument();
+      expect(screen.getByText(/codex CLIがインストール済みか/)).toBeInTheDocument();
       expect(screen.getByRole("textbox", { name: "AGENT入力" })).toHaveValue("地層の問いを作って");
       expect(screen.getByRole("button", { name: "送信" })).not.toBeDisabled();
       expect(tauriCoreMock.invoke.mock.calls.filter(([command]) => command === "codex_agent_turn")).toHaveLength(1);
@@ -669,6 +740,167 @@ describe("App", () => {
     expect(await screen.findByRole("button", { name: "コピー" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "パスをコピー" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "開く" })).not.toBeInTheDocument();
+  });
+
+  it("reloads registered images without reopening the app", async () => {
+    window.localStorage.setItem(
+      "sebastian.imageFolders.v0",
+      JSON.stringify([{ id: "C:\\Images", path: "C:\\Images", addedAt: "2026-06-12T00:00:00.000Z" }])
+    );
+    tauriCoreMock.invoke.mockImplementation((command: string) => {
+      if (command === "scan_image_folder") {
+        const scanCount = tauriCoreMock.invoke.mock.calls.filter(([calledCommand]) => calledCommand === command).length;
+        return Promise.resolve(scanCount === 1 ? [sampleImage] : [sampleImage, secondSampleImage]);
+      }
+
+      return Promise.resolve(null);
+    });
+
+    render(<App />);
+    await waitForInitialAppLoad();
+    expect(await screen.findByRole("button", { name: "画像候補: photo-a.jpg" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "画像候補: photo-b.png" })).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "再読込" }));
+
+    expect(await screen.findByRole("button", { name: "画像候補: photo-b.png" })).toBeInTheDocument();
+    expect(tauriCoreMock.invoke.mock.calls.filter(([command]) => command === "scan_image_folder")).toHaveLength(2);
+  });
+
+  it("blocks duplicate image reloads while a scan is running", async () => {
+    window.localStorage.setItem(
+      "sebastian.imageFolders.v0",
+      JSON.stringify([{ id: "C:\\Images", path: "C:\\Images", addedAt: "2026-06-12T00:00:00.000Z" }])
+    );
+    let finishReload: (images: (typeof sampleImage)[]) => void = () => undefined;
+    const pendingReload = new Promise<(typeof sampleImage)[]>((resolve) => {
+      finishReload = resolve;
+    });
+    tauriCoreMock.invoke.mockImplementation((command: string) => {
+      if (command === "scan_image_folder") {
+        const scanCount = tauriCoreMock.invoke.mock.calls.filter(([calledCommand]) => calledCommand === command).length;
+        return scanCount === 1 ? Promise.resolve([sampleImage]) : pendingReload;
+      }
+
+      return Promise.resolve(null);
+    });
+
+    render(<App />);
+    await waitForInitialAppLoad();
+    expect(await screen.findByRole("button", { name: "画像候補: photo-a.jpg" })).toBeInTheDocument();
+
+    const reloadButton = screen.getByRole("button", { name: "再読込" });
+    fireEvent.click(reloadButton);
+    fireEvent.click(reloadButton);
+
+    await waitFor(() => expect(screen.getByRole("button", { name: "再読込中" })).toBeDisabled());
+    expect(tauriCoreMock.invoke.mock.calls.filter(([command]) => command === "scan_image_folder")).toHaveLength(2);
+
+    finishReload([sampleImage, secondSampleImage]);
+    expect(await screen.findByRole("button", { name: "再読込" })).not.toBeDisabled();
+  });
+
+  it("shows a short image reload error when a scan fails", async () => {
+    window.localStorage.setItem(
+      "sebastian.imageFolders.v0",
+      JSON.stringify([{ id: "C:\\Images", path: "C:\\Images", addedAt: "2026-06-12T00:00:00.000Z" }])
+    );
+    tauriCoreMock.invoke.mockImplementation((command: string) => {
+      if (command === "scan_image_folder") {
+        const scanCount = tauriCoreMock.invoke.mock.calls.filter(([calledCommand]) => calledCommand === command).length;
+        return scanCount === 1 ? Promise.resolve([sampleImage]) : Promise.reject(new Error("disk error"));
+      }
+
+      return Promise.resolve(null);
+    });
+    const consoleError = vi.spyOn(console, "error").mockImplementation(() => undefined);
+
+    try {
+      render(<App />);
+      await waitForInitialAppLoad();
+      expect(await screen.findByRole("button", { name: "画像候補: photo-a.jpg" })).toBeInTheDocument();
+
+      fireEvent.click(screen.getByRole("button", { name: "再読込" }));
+
+      expect(await screen.findByText("画像の再読込に失敗しました。")).toBeInTheDocument();
+    } finally {
+      consoleError.mockRestore();
+    }
+  });
+
+  it("reloads registered documents without reopening the app", async () => {
+    window.localStorage.setItem(
+      "sebastian.documentFolders.v0",
+      JSON.stringify([{ id: "C:\\Docs", path: "C:\\Docs", addedAt: "2026-06-12T00:00:00.000Z" }])
+    );
+    tauriCoreMock.invoke.mockImplementation((command: string) => {
+      if (command === "scan_image_folder") {
+        return Promise.resolve([]);
+      }
+
+      if (command === "scan_document_folder") {
+        const scanCount = tauriCoreMock.invoke.mock.calls.filter(([calledCommand]) => calledCommand === command).length;
+        return Promise.resolve(scanCount === 1 ? [samplePdfDocument] : [samplePdfDocument, sampleDocxDocument]);
+      }
+
+      return Promise.resolve(null);
+    });
+
+    render(<App />);
+    await waitForInitialAppLoad();
+    fireEvent.change(screen.getByRole("combobox", { name: "検索対象" }), { target: { value: "documents" } });
+    expect(await screen.findByRole("button", { name: "文書候補: photosynthesis.pdf" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "文書候補: edo-print.docx" })).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "再読込" }));
+
+    expect(await screen.findByRole("button", { name: "文書候補: edo-print.docx" })).toBeInTheDocument();
+    expect(tauriCoreMock.invoke.mock.calls.filter(([command]) => command === "scan_document_folder")).toHaveLength(2);
+  });
+
+  it("suggests the next action when image search has no results", async () => {
+    window.localStorage.setItem(
+      "sebastian.imageFolders.v0",
+      JSON.stringify([{ id: "C:\\Images", path: "C:\\Images", addedAt: "2026-06-12T00:00:00.000Z" }])
+    );
+    tauriCoreMock.invoke.mockImplementation((command: string) => {
+      if (command === "scan_image_folder") {
+        return Promise.resolve([sampleImage]);
+      }
+
+      return Promise.resolve(null);
+    });
+
+    render(<App />);
+    await waitForInitialAppLoad();
+    fireEvent.change(screen.getByRole("textbox", { name: "候補検索" }), { target: { value: "zzzz" } });
+
+    expect(await screen.findByText("画像候補はありません。検索語を短くするか、再読込してください。")).toBeInTheDocument();
+  });
+
+  it("suggests the next action when document search has no results", async () => {
+    window.localStorage.setItem(
+      "sebastian.documentFolders.v0",
+      JSON.stringify([{ id: "C:\\Docs", path: "C:\\Docs", addedAt: "2026-06-12T00:00:00.000Z" }])
+    );
+    tauriCoreMock.invoke.mockImplementation((command: string) => {
+      if (command === "scan_image_folder") {
+        return Promise.resolve([]);
+      }
+
+      if (command === "scan_document_folder") {
+        return Promise.resolve([samplePdfDocument]);
+      }
+
+      return Promise.resolve(null);
+    });
+
+    render(<App />);
+    await waitForInitialAppLoad();
+    fireEvent.change(screen.getByRole("combobox", { name: "検索対象" }), { target: { value: "documents" } });
+    fireEvent.change(screen.getByRole("textbox", { name: "候補検索" }), { target: { value: "zzzz" } });
+
+    expect(await screen.findByText("文書候補はありません。検索語を短くするか、再読込してください。")).toBeInTheDocument();
   });
 
   it("disables image copy while the selected image is being copied", async () => {

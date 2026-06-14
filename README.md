@@ -4,23 +4,21 @@ Sebastian は、公立高校教員が Word で授業プリントを作るとき�
 
 Word を置き換えるプリント作成ソフトではありません。Word を母艦として使い、候補の検索、プレビュー、コピー貼り付けを支援します。
 
-## Sebastian v0.1.0 の位置づけ
+## Sebastian v0.1.1 の位置づけ
 
-Sebastian v0.1.0 は、Wordを母艦にした授業プリント作成中に、ローカル素材を検索し、画像・文書・パーツを呼び出し、Codex AGENTに問い立てを相談し、必要なものを素早くコピーまたは開いて使える最小実用版です。
+Sebastian v0.1.1 は、v0.1.0 までに入れた最小実用機能を、授業準備中に混乱しにくい状態へ整える安定化リリースです。
 
-完成版ではありません。授業準備中に過去素材を素早く見つけて、Wordでの作業へ戻れることを優先しています。
+大きな新機能を増やす版ではありません。Wordを母艦にした作業中に、ローカル素材を探し、画像をコピーし、PDF/docxを外部アプリで開き、AGENTへ短く相談して、すぐWordでの作業へ戻れることを優先しています。
 
 UI はパーツ専用画面ではなく、ローカル画像検索、文書検索、問題カード検索、AGENT へ広げられる候補検索パネルとして整理しています。
 
-公開リポジトリ化、Windows インストーラー配布、PDF 保存、Google Drive 保存、Word 直接操作は後続フェーズで扱います。
-
 ## GitHub公開準備
 
-このリポジトリは公開準備中です。v0.1.0 時点では GitHub Actions による `pnpm test` / `pnpm run build`、Dependabot、Issue template、Pull request template、`CHANGELOG.md`、`CONTRIBUTING.md`、`SECURITY.md` を用意しています。
+このリポジトリは公開利用に向けた基本ファイルを用意しています。GitHub Actions による `pnpm test` / `pnpm run build`、Dependabot、Issue template、Pull request template、`CHANGELOG.md`、`CONTRIBUTING.md`、`SECURITY.md` を用意しています。
 
 ライセンスは未決定です。公開前に配布方針を決め、`LICENSE` を追加してください。ライセンス未設定のまま公開した場合、明示的な利用許諾は付与されません。
 
-## v0.1.0でできること
+## すでにできること
 
 - ローカル画像検索
 - 画像プレビュー
@@ -33,7 +31,32 @@ UI はパーツ専用画面ではなく、ローカル画像検索、文書検�
 - Codex App Server接続
 - 推論強度選択
 - AGENT応答待ち表示
+- Windowsインストーラー化
+- release時のコンソール非表示
+- インストール版でのCodex CLI自動探索
 - mockは開発・テスト用
+
+## v0.1.1で整えたこと
+
+- README / CHANGELOG を v0.1.1 の安定化リリースとして整理
+- AGENT接続失敗時に、Codex CLIのインストール、codexログイン、診断ボタン確認へつながる文言を表示
+- Rust側が返すユーザー向けエラーを、フロント側で過度に丸めず表示
+- 画像モード / 文書モードに、登録済みフォルダを再スキャンする小さな再読込操作を追加
+- 再読込中の二重実行を防止
+- 検索結果が0件のとき、検索語を短くする、再読込する、フォルダ追加を確認するなど次の行動が分かる文言に変更
+
+## 今回まだやらないこと
+
+- SQLite 永続化
+- PDFの本格プレビュー
+- docxの完全プレビュー
+- PDF/docx本文検索
+- OCR
+- Google Drive連携
+- Word直接操作
+- 問題バンク
+- AIタグ付け
+- 大規模なUI刷新
 
 ## 実装内容の詳細
 
@@ -54,6 +77,8 @@ UI はパーツ専用画面ではなく、ローカル画像検索、文書検�
   - Tauri / Rust 側で画像ファイルを直接読み込む安定寄りの画像コピー
   - 画像モードでの `Ctrl+C` / `Command+C` による選択画像コピー
   - 検索結果変更時と上下キー移動時の選択候補追従
+  - 登録済み画像フォルダの再読込
+  - 画像候補なし時の次アクション提示
 - ローカル文書検索 v0.1
   - 文書フォルダ登録
   - 登録フォルダ内の PDF/docx 候補検索
@@ -61,6 +86,8 @@ UI はパーツ専用画面ではなく、ローカル画像検索、文書検�
   - 選択中文書のファイル名、フォルダ、更新日、拡張子表示
   - 選択中文書を OS 既定アプリで開く操作
   - 文書フォルダの一部が不正でも一覧全体を落とさない保護
+  - 登録済み文書フォルダの再読込
+  - 文書候補なし時の次アクション提示
 - 本文をクリップボードへコピーする操作
 - 本文コピー時の使用履歴記録
 - 最近使ったパーツの優先表示
@@ -108,7 +135,7 @@ UI はパーツ専用画面ではなく、ローカル画像検索、文書検�
     - 初期値は `high`
   - 診断ボタンによる Codex CLI / App Server 準備状況の確認
   - Tauri / Rust 側での `codex app-server` 起動、JSON-RPC送受信、回答deltaの集約
-  - Codex CLI未導入、未ログイン、起動失敗時の短いエラー表示
+  - Codex CLI未導入、未ログイン、起動失敗時に次の確認事項が分かる短いエラー表示
   - Codex接続失敗時に mock へ自動fallbackしない挙動
 - 将来の OS 依存処理に備えた adapter 型
   - `ClipboardAdapter`
@@ -122,21 +149,20 @@ UI はパーツ専用画面ではなく、ローカル画像検索、文書検�
 - SQLite 永続化
 - PDFの本格プレビュー
 - docxの完全プレビュー
-- 文書本文の高精度検索
-- スクリーンショット校正
-- Google Driveアップロード
-- PDF保存
-- Web検索
-- 論文検索
+- PDF/docx本文検索
+- OCR
+- Google Drive連携
+- Word ファイルの直接操作
+- 問題バンク
+- AIタグ付け
 - Codex thread永続化
 - Codex App Server のストリーミング表示
-- Windowsインストーラー
-- Word ファイルの直接操作
+- Web検索
+- 論文検索
+- スクリーンショット校正
 - 外部アプリへ画像ファイルとして渡すネイティブドラッグ&ドロップ
 - サムネイルキャッシュ
-- 自然文検索 / AI タグ付け / OCR / EXIF 読み取り
-- 問題検索
-- 問題バンク
+- 自然文検索 / EXIF 読み取り
 - 本格的な AI 生成機能
 
 ## AGENT モード
@@ -145,7 +171,7 @@ AGENT は完成プリントを自動生成する機能ではありません。�
 
 AGENTチャットはドロップダウンで切り替えます。先頭の `新チャットを作成` を選ぶと、その場でチャット名を編集できます。チャット選択を右クリックすると、名前の変更と削除を行えます。
 
-AGENT モードは、通常時は Codex App Server 接続で動作します。AGENT 画面上部には現在の接続先として `AGENT / codex` が表示され、同じ行の診断ボタンから Codex CLI / App Server の準備状況を確認できます。Codex 接続に失敗しても mock へ自動fallbackせず、AGENT 欄に短いエラーを表示します。
+AGENT モードは、通常時は Codex App Server 接続で動作します。AGENT 画面上部には現在の接続先として `AGENT / codex` が表示され、同じ行の診断ボタンから Codex CLI / App Server の準備状況と検出された `codex` 実行ファイルのパスを確認できます。Codex 接続に失敗しても mock へ自動fallbackせず、AGENT 欄に Codex CLI のインストール、codex ログイン、診断ボタン確認へつながる短いエラーを表示します。
 
 mock adapter は開発・テスト用に残しています。`VITE_ENABLE_MOCK_AGENT=true` のときだけ、AGENT 画面に小さな接続先 select が表示され、`mock / codex` を切り替えられます。この開発モードのときだけ、接続先設定は `localStorage` の `sebastian.agent.adapterKind` に保存されます。不正な値が入っている場合は `mock` に戻します。開発モードでの初期値は `localStorage` の保存値、`VITE_AGENT_ADAPTER`、`mock` の順に決まります。通常時は `localStorage` に `mock` が残っていても codex 固定です。
 
@@ -155,6 +181,8 @@ AGENT送信中は送信ボタンが `考え中…` 表示になり、回答欄�
 
 実 Codex 接続を使う場合は、Codex CLI をインストールし、外部CLIでログインしてから Sebastian を起動します。アプリ内ログイン画面は未実装です。
 
+インストール版を Explorer やスタートメニューから起動した場合、開発時に使っているターミナルの `PATH` と異なることがあります。そのため Sebastian は、まず `PATH` 上の `codex` を探し、見つからない場合は Windows の npm / pnpm グローバルインストール先としてよく使われる `%APPDATA%\npm`、`%LOCALAPPDATA%\pnpm`、`%PNPM_HOME%` などから `codex.cmd` / `codex.exe` を自動探索します。それでも見つからない場合は、Codex CLI をインストールし、ログイン後に `codex` コマンドへ `PATH` を通してから再診断してください。
+
 開発時にmock選択を表示する Windows PowerShell 例:
 
 ```powershell
@@ -163,7 +191,7 @@ $env:VITE_AGENT_ADAPTER="mock"
 pnpm tauri dev
 ```
 
-診断ボタンは `codex --version` と `codex app-server --help` 相当を確認し、Codex CLI / App Server の準備状況を短い日本語メッセージで表示します。Codex CLI が未導入、未ログイン、または App Server 起動に失敗した場合でも、アプリ全体は落とさず AGENT 欄に短いエラーを表示します。
+診断ボタンは、自動検出した `codex` 実行ファイルで `codex --version` と `codex app-server --help` 相当を確認し、Codex CLI / App Server の準備状況を短い日本語メッセージで表示します。Codex CLI が見つかった場合は `使用中: ...\codex.cmd` のように検出パスも表示します。Codex CLI が未導入、未ログイン、または App Server 起動に失敗した場合でも、アプリ全体は落とさず AGENT 欄に短いエラーを表示します。Windows のインストール版では、AGENT送信時や診断時に起動する Codex CLI、画像/文書フォルダ選択、文書の外部アプリ起動などの OS 連携子プロセスにも余計なコンソールウィンドウを表示しない設定を適用しています。
 
 現時点では、Codex App Server との接続は1送信ごとに一時 thread を作る簡易実装です。ストリーミング表示、Codex thread 永続化、Web検索、論文検索は未実装です。
 
@@ -233,6 +261,29 @@ pnpm test
 pnpm run build
 ```
 
+## Windowsインストーラーの作成
+
+Windows環境では、以下のコマンドで Windows インストーラーを生成できます。
+
+```bash
+pnpm install
+pnpm tauri build
+```
+
+Tauri の Windows bundle は有効化済みで、NSIS形式の `setup.exe` と MSI を生成対象にしています。生成物は通常、以下に出力されます。
+
+```text
+src-tauri/target/release/bundle/
+```
+
+NSIS の `setup.exe` は `src-tauri/target/release/bundle/nsis/`、MSI は `src-tauri/target/release/bundle/msi/` を確認してください。インストーラーやビルド成果物は Git 管理対象にしません。
+
+Windows の release build / インストール版では、Sebastian 本体の起動時に加えて、AGENT が起動する Codex CLI、画像/文書フォルダ選択、文書の外部アプリ起動などの OS 連携子プロセスでも、余計なコンソールウィンドウを表示しない設定にしています。開発時の debug build では、必要に応じてログ確認ができます。
+
+Windowsインストーラー生成設定は対応済みです。GitHub Releases への自動公開、Tauri updater による自動アップデート、コード署名、Windows SmartScreen 対策はまだ未対応です。
+
+Sebastian 本体のインストーラーには Codex CLI を同梱しません。AGENT機能を使うPCでは、別途 Codex CLI をインストールし、Codex CLI 側でログインし、`codex` コマンドが `PATH` から実行できる状態にしてください。アプリ内での Codex ログインは未実装です。
+
 ## 今後の予定
 
 - SQLite への永続化移行
@@ -244,7 +295,8 @@ pnpm run build
 - AGENTのCodex thread永続化
 - AGENT回答のストリーミング表示
 - テスト全体バランスチェック
-- PDF 保存
 - Google Drive アップロード
-- Windows 向けインストーラー配布
+- Tauri updater による自動アップデート
+- コード署名
+- Windows SmartScreen 対策
 - 将来的な macOS 対応

@@ -1,4 +1,4 @@
-import { Copy, Edit3, ExternalLink, FilePlus2, FolderPlus, Save, Search, Trash2, X } from "lucide-react";
+import { Copy, Edit3, ExternalLink, FilePlus2, FolderPlus, RefreshCw, Save, Search, Trash2, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { KeyboardEvent } from "react";
 import { createDefaultClipboardAdapter } from "./adapters/clipboard/clipboardAdapter";
@@ -31,6 +31,7 @@ import {
   saveAgentAdapterKind
 } from "./features/ai/aiAdapterFactory";
 import { createLocalStorageDocumentRepository } from "./features/documents/documentRepository";
+import { getAdjacentDocumentPath } from "./features/documents/documentInteraction";
 import { getDocumentSearchResults } from "./features/documents/documentSearch";
 import type { DocumentAsset, DocumentFolder } from "./features/documents/documentTypes";
 import { createLocalStorageImageAssetsRepository } from "./features/images/imageAssetsRepository";
@@ -95,6 +96,18 @@ const inferAgentMode = (input: string): AgentMode => {
   return "question";
 };
 
+const getUserFacingErrorMessage = (error: unknown, fallbackMessage: string): string => {
+  if (error instanceof Error && error.message.trim()) {
+    return error.message;
+  }
+
+  if (typeof error === "string" && error.trim()) {
+    return error;
+  }
+
+  return fallbackMessage;
+};
+
 function App() {
   const isAgentAdapterSelectEnabled = isMockAgentEnabled(import.meta.env);
   const [parts, setParts] = useState<Part[]>([]);
@@ -113,6 +126,9 @@ function App() {
   const [isEditing, setIsEditing] = useState(false);
   const [isCopyingImage, setIsCopyingImage] = useState(false);
   const [isOpeningDocument, setIsOpeningDocument] = useState(false);
+  const [isReloadingImages, setIsReloadingImages] = useState(false);
+  const [isReloadingDocuments, setIsReloadingDocuments] = useState(false);
+  const [imageError, setImageError] = useState("");
   const [documentError, setDocumentError] = useState("");
   const [isPreviewCollapsed, setIsPreviewCollapsed] = useState(false);
   const [appMode, setAppMode] = useState<AppMode>("local");
@@ -139,8 +155,11 @@ function App() {
   const [agentStatus, setAgentStatus] = useState("準備完了");
   const [agentError, setAgentError] = useState("");
   const isCopyingImageRef = useRef(false);
+  const isReloadingImagesRef = useRef(false);
+  const isReloadingDocumentsRef = useRef(false);
   const isAgentSendingRef = useRef(false);
   const selectedImageResultRef = useRef<HTMLButtonElement | null>(null);
+  const selectedDocumentResultRef = useRef<HTMLButtonElement | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const agentInputRef = useRef<HTMLTextAreaElement | null>(null);
   const aiAdapter = useMemo(() => createAiAdapterByKind(agentAdapterKind), [agentAdapterKind]);
@@ -166,24 +185,40 @@ function App() {
     [selectedImage]
   );
 
-  const handleImageKeyDown = (event: KeyboardEvent<HTMLElement>) => {
-    if (searchTarget !== "images" || (event.key !== "ArrowDown" && event.key !== "ArrowUp")) {
+  const handleSearchPanelKeyDown = (event: KeyboardEvent<HTMLElement>) => {
+    if (event.key !== "ArrowDown" && event.key !== "ArrowUp") {
       return;
     }
 
-    const nextPath = getAdjacentImagePath(
-      imageSearchResults,
-      selectedImagePath,
-      event.key === "ArrowDown" ? "next" : "previous"
-    );
+    const direction = event.key === "ArrowDown" ? "next" : "previous";
+
+    if (searchTarget === "images") {
+      const nextPath = getAdjacentImagePath(imageSearchResults, selectedImagePath, direction);
+
+      if (!nextPath) {
+        return;
+      }
+
+      event.preventDefault();
+      setSelectedImagePath(nextPath);
+      setStatus("画像を選択中");
+      return;
+    }
+
+    if (searchTarget !== "documents") {
+      return;
+    }
+
+    const nextPath = getAdjacentDocumentPath(documentSearchResults, selectedDocumentPath, direction);
 
     if (!nextPath) {
       return;
     }
 
     event.preventDefault();
-    setSelectedImagePath(nextPath);
-    setStatus("画像を選択中");
+    setSelectedDocumentPath(nextPath);
+    setDocumentError("");
+    setStatus("文書を選択中");
   };
 
   useEffect(() => {
@@ -226,6 +261,7 @@ function App() {
         setSelectedImagePath(storedImages[0]?.filePath ?? null);
       } catch (error) {
         console.error("Failed to load image folders.", error);
+        setImageError("画像フォルダの読み込みに失敗しました。");
         setStatus("画像フォルダの読み込みに失敗しました");
       }
     };
@@ -295,6 +331,14 @@ function App() {
   }, [searchTarget, selectedImagePath]);
 
   useEffect(() => {
+    if (searchTarget !== "documents") {
+      return;
+    }
+
+    selectedDocumentResultRef.current?.scrollIntoView?.({ block: "nearest" });
+  }, [searchTarget, selectedDocumentPath]);
+
+  useEffect(() => {
     if (appMode === "agent") {
       agentInputRef.current?.focus();
       return;
@@ -360,10 +404,12 @@ function App() {
       setImageFolders(nextFolders);
       setImages(nextImages);
       setSelectedImagePath(nextImages[0]?.filePath ?? null);
+      setImageError("");
       setSearchTarget("images");
       setStatus(`画像フォルダを追加しました: ${folder.path}`);
     } catch (error) {
       console.error("Failed to add image folder.", error);
+      setImageError("画像フォルダの追加に失敗しました。");
       setStatus("画像フォルダの追加に失敗しました");
     }
   };
@@ -389,6 +435,65 @@ function App() {
       console.error("Failed to add document folder.", error);
       setDocumentError("文書フォルダの追加に失敗しました");
       setStatus("文書フォルダの追加に失敗しました");
+    }
+  };
+
+  const reloadImages = async () => {
+    if (isReloadingImagesRef.current || imageFolders.length === 0) {
+      return;
+    }
+
+    isReloadingImagesRef.current = true;
+    setIsReloadingImages(true);
+    setImageError("");
+    setStatus("画像を再読込中");
+
+    try {
+      const nextFolders = await imageRepository.listFolders();
+      const nextImages = await imageRepository.listImages();
+      setImageFolders(nextFolders);
+      setImages(nextImages);
+      setSelectedImagePath(getVisibleImageSelectionPath(nextImages, selectedImagePath));
+      setStatus("画像を再読込しました");
+    } catch (error) {
+      console.error("Failed to reload images.", error);
+      setImageError("画像の再読込に失敗しました。");
+      setStatus("画像の再読込に失敗しました");
+    } finally {
+      isReloadingImagesRef.current = false;
+      setIsReloadingImages(false);
+    }
+  };
+
+  const reloadDocuments = async () => {
+    if (isReloadingDocumentsRef.current || documentFolders.length === 0) {
+      return;
+    }
+
+    isReloadingDocumentsRef.current = true;
+    setIsReloadingDocuments(true);
+    setDocumentError("");
+    setStatus("文書を再読込中");
+
+    try {
+      const nextFolders = await documentRepository.listFolders();
+      const nextDocuments = await documentRepository.listDocuments();
+      const nextSelectedPath =
+        selectedDocumentPath && nextDocuments.some((document) => document.filePath === selectedDocumentPath)
+          ? selectedDocumentPath
+          : (nextDocuments[0]?.filePath ?? null);
+
+      setDocumentFolders(nextFolders);
+      setDocuments(nextDocuments);
+      setSelectedDocumentPath(nextSelectedPath);
+      setStatus("文書を再読込しました");
+    } catch (error) {
+      console.error("Failed to reload documents.", error);
+      setDocumentError("文書の再読込に失敗しました。");
+      setStatus("文書の再読込に失敗しました");
+    } finally {
+      isReloadingDocumentsRef.current = false;
+      setIsReloadingDocuments(false);
     }
   };
 
@@ -527,7 +632,7 @@ function App() {
       setAgentStatus("応答しました");
     } catch (error) {
       console.error("Failed to create AGENT response.", error);
-      setAgentError("AGENT応答に失敗しました");
+      setAgentError(getUserFacingErrorMessage(error, "AGENT応答に失敗しました"));
       setAgentStatus("");
     } finally {
       isAgentSendingRef.current = false;
@@ -801,7 +906,7 @@ function App() {
         />
       ) : (
         <>
-          <section className="section searchPanel" aria-label="候補検索" onKeyDown={handleImageKeyDown}>
+          <section className="section searchPanel" aria-label="候補検索" onKeyDown={handleSearchPanelKeyDown}>
         <div className="searchRow">
           <label className="searchBox">
             <Search size={16} aria-hidden="true" />
@@ -814,6 +919,7 @@ function App() {
                   setSearchTarget(event.target.value);
                 }
                 setIsEditing(false);
+                setImageError("");
                 setDocumentError("");
               }}
             >
@@ -838,13 +944,31 @@ function App() {
               }
             />
           </label>
-          {searchTarget === "parts" ? (
-            <IconButton icon={<FilePlus2 size={14} />} label="新規" onClick={startNewPart} />
-          ) : searchTarget === "documents" ? (
-            <IconButton icon={<FolderPlus size={14} />} label="文書フォルダ" onClick={addDocumentFolder} />
-          ) : (
-            <IconButton icon={<FolderPlus size={14} />} label="画像フォルダ" onClick={addImageFolder} />
-          )}
+          <div className="searchActions">
+            {searchTarget === "parts" ? (
+              <IconButton icon={<FilePlus2 size={14} />} label="新規" onClick={startNewPart} />
+            ) : searchTarget === "documents" ? (
+              <>
+                <IconButton
+                  disabled={documentFolders.length === 0 || isReloadingDocuments}
+                  icon={<RefreshCw size={14} />}
+                  label={isReloadingDocuments ? "再読込中" : "再読込"}
+                  onClick={reloadDocuments}
+                />
+                <IconButton icon={<FolderPlus size={14} />} label="文書フォルダ" onClick={addDocumentFolder} />
+              </>
+            ) : (
+              <>
+                <IconButton
+                  disabled={imageFolders.length === 0 || isReloadingImages}
+                  icon={<RefreshCw size={14} />}
+                  label={isReloadingImages ? "再読込中" : "再読込"}
+                  onClick={reloadImages}
+                />
+                <IconButton icon={<FolderPlus size={14} />} label="画像フォルダ" onClick={addImageFolder} />
+              </>
+            )}
+          </div>
         </div>
         <div className="resultList">
           {searchTarget === "parts"
@@ -873,6 +997,7 @@ function App() {
                     className={`resultRow ${document.filePath === selectedDocumentPath ? "selected" : ""}`}
                     key={document.id}
                     onClick={() => selectDocumentResult(document)}
+                    ref={document.filePath === selectedDocumentPath ? selectedDocumentResultRef : null}
                     type="button"
                   >
                     <span className="resultMain">
@@ -902,18 +1027,21 @@ function App() {
                   </span>
                 </button>
               ))}
-          {searchTarget === "parts" && searchResults.length === 0 ? <p className="emptyText">候補はありません。</p> : null}
+          {searchTarget === "parts" && searchResults.length === 0 ? (
+            <p className="emptyText">候補はありません。検索語を短くするか、新規作成してください。</p>
+          ) : null}
+          {searchTarget === "images" && imageError ? <p className="errorText listMessage">{imageError}</p> : null}
           {searchTarget === "documents" && documentFolders.length === 0 ? (
             <p className="emptyText">文書フォルダを追加してください。</p>
           ) : null}
           {searchTarget === "documents" && documentFolders.length > 0 && documentSearchResults.length === 0 ? (
-            <p className="emptyText">文書候補はありません。</p>
+            <p className="emptyText">文書候補はありません。検索語を短くするか、再読込してください。</p>
           ) : null}
           {searchTarget === "images" && imageFolders.length === 0 ? (
             <p className="emptyText">画像フォルダを追加してください。</p>
           ) : null}
           {searchTarget === "images" && imageFolders.length > 0 && imageSearchResults.length === 0 ? (
-            <p className="emptyText">画像候補はありません。</p>
+            <p className="emptyText">画像候補はありません。検索語を短くするか、再読込してください。</p>
           ) : null}
         </div>
       </section>
@@ -949,7 +1077,6 @@ function App() {
                         </div>
                       </div>
                     </div>
-                    <p className="pathPreview">{selectedDocument.parentPath}</p>
                     <p className="bodyPreview">{getDocumentPreviewMessage(selectedDocument)}</p>
                     {documentError ? <p className="errorText">{documentError}</p> : null}
                   </>
