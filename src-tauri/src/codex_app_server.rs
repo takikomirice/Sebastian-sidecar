@@ -1,7 +1,13 @@
 use serde_json::{json, Value};
+#[cfg(target_os = "windows")]
+use std::os::windows::process::CommandExt;
 use std::{
+    collections::HashSet,
+    env,
+    ffi::OsString,
     fmt, fs,
     io::{BufRead, BufReader, ErrorKind, Write},
+    path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     sync::mpsc::{self, Receiver},
     thread,
@@ -9,12 +15,18 @@ use std::{
 };
 
 const USER_CODEX_ERROR: &str =
-    "Codex App Serverに接続できませんでした。\ncodex CLIがインストール済みか、ログイン済みかを確認してください。";
+    "Codex App Serverに接続できませんでした。\ncodex CLIがインストール済みか、ログイン済みかを確認してください。\n診断ボタンで検出状況を確認できます。";
+const USER_CODEX_NOT_FOUND_ERROR: &str =
+    "Codex App Serverに接続できませんでした。\nCodex CLIが見つかりません。npm / pnpm のグローバルインストール先を確認してください。\n診断ボタンで検出状況を確認できます。";
 const CODEX_CLI_NOT_FOUND_MESSAGE: &str =
-    "Codex CLIが見つかりません。CLIをインストールし、ログイン後に再診断してください。";
+    "Codex CLIが見つかりません。\nnpm / pnpm のグローバルインストール先を確認してください。\nCodex CLIのインストール後、codexにログインしてから再診断してください。";
+const CODEX_CLI_UNAVAILABLE_MESSAGE: &str =
+    "Codex CLIを実行できませんでした。インストールとcodexログイン状態を確認してください。";
 const CODEX_APP_SERVER_UNAVAILABLE_MESSAGE: &str =
-    "codex は見つかりましたが app-server を確認できませんでした。Codex CLIのバージョンを確認してください。";
+    "codex は見つかりましたが app-server を確認できませんでした。Codex CLIのバージョンとログイン状態を確認してください。";
 const CODEX_READY_MESSAGE: &str = "Codex接続の準備ができています。";
+#[cfg(target_os = "windows")]
+const CREATE_NO_WINDOW: u32 = 0x08000000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum DiagnosticCommandStatus {
@@ -39,6 +51,13 @@ impl CodexAgentError {
     fn new(detail: impl Into<String>) -> Self {
         Self {
             user_message: USER_CODEX_ERROR.to_string(),
+            detail: detail.into(),
+        }
+    }
+
+    fn codex_not_found(detail: impl Into<String>) -> Self {
+        Self {
+            user_message: USER_CODEX_NOT_FOUND_ERROR.to_string(),
             detail: detail.into(),
         }
     }
@@ -230,33 +249,61 @@ pub fn run_codex_agent_turn(
 }
 
 pub fn run_codex_agent_diagnostics() -> String {
-    let version_status = run_codex_diagnostic_command(&["--version"]);
+    let codex_path = match resolve_codex_command() {
+        Ok(path) => path,
+        Err(error) => {
+            eprintln!("Codex CLI resolution failed: {error}");
+            return diagnostics_message(
+                DiagnosticCommandStatus::NotFound,
+                DiagnosticCommandStatus::Failed,
+                None,
+            );
+        }
+    };
+
+    let version_status = run_codex_diagnostic_command(&codex_path, &["--version"]);
 
     if version_status != DiagnosticCommandStatus::Success {
-        return diagnostics_message(version_status, DiagnosticCommandStatus::Failed).to_string();
+        return diagnostics_message(
+            version_status,
+            DiagnosticCommandStatus::Failed,
+            Some(&codex_path),
+        );
     }
 
-    let app_server_status = run_codex_diagnostic_command(&["app-server", "--help"]);
-    diagnostics_message(version_status, app_server_status).to_string()
+    let app_server_status = run_codex_diagnostic_command(&codex_path, &["app-server", "--help"]);
+    diagnostics_message(version_status, app_server_status, Some(&codex_path))
 }
 
 fn diagnostics_message(
     version_status: DiagnosticCommandStatus,
     app_server_status: DiagnosticCommandStatus,
-) -> &'static str {
+    codex_path: Option<&Path>,
+) -> String {
+    if version_status == DiagnosticCommandStatus::NotFound {
+        return CODEX_CLI_NOT_FOUND_MESSAGE.to_string();
+    }
+
     if version_status != DiagnosticCommandStatus::Success {
-        return CODEX_CLI_NOT_FOUND_MESSAGE;
+        return diagnostics_message_with_path(CODEX_CLI_UNAVAILABLE_MESSAGE, codex_path);
     }
 
     if app_server_status != DiagnosticCommandStatus::Success {
-        return CODEX_APP_SERVER_UNAVAILABLE_MESSAGE;
+        return diagnostics_message_with_path(CODEX_APP_SERVER_UNAVAILABLE_MESSAGE, codex_path);
     }
 
-    CODEX_READY_MESSAGE
+    diagnostics_message_with_path(CODEX_READY_MESSAGE, codex_path)
 }
 
-fn run_codex_diagnostic_command(args: &[&str]) -> DiagnosticCommandStatus {
-    match Command::new("codex")
+fn diagnostics_message_with_path(message: &str, codex_path: Option<&Path>) -> String {
+    match codex_path {
+        Some(path) => format!("{message}\n使用中: {}", path.display()),
+        None => message.to_string(),
+    }
+}
+
+fn run_codex_diagnostic_command(codex_path: &Path, args: &[&str]) -> DiagnosticCommandStatus {
+    match codex_child_command(codex_path)
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -267,10 +314,142 @@ fn run_codex_diagnostic_command(args: &[&str]) -> DiagnosticCommandStatus {
         Ok(_) => DiagnosticCommandStatus::Failed,
         Err(error) if error.kind() == ErrorKind::NotFound => DiagnosticCommandStatus::NotFound,
         Err(error) => {
-            eprintln!("Codex diagnostic command failed: {error}");
+            eprintln!(
+                "Codex diagnostic command failed for {}: {error}",
+                codex_path.display()
+            );
             DiagnosticCommandStatus::Failed
         }
     }
+}
+
+fn resolve_codex_command() -> Result<PathBuf, CodexAgentError> {
+    resolve_codex_command_with(|name| env::var_os(name), |path| path.is_file()).ok_or_else(|| {
+        CodexAgentError::codex_not_found("codex executable was not found in PATH or fallback bins")
+    })
+}
+
+fn resolve_codex_command_with<E, F>(env_value: E, is_file: F) -> Option<PathBuf>
+where
+    E: Fn(&str) -> Option<OsString>,
+    F: Fn(&Path) -> bool,
+{
+    codex_path_candidate_paths(&env_value)
+        .into_iter()
+        .chain(codex_fallback_candidate_paths(&env_value))
+        .find(|path| is_file(path))
+}
+
+fn codex_path_candidate_paths<E>(env_value: E) -> Vec<PathBuf>
+where
+    E: Fn(&str) -> Option<OsString>,
+{
+    let Some(path_value) = env_value("PATH") else {
+        return Vec::new();
+    };
+
+    env::split_paths(&path_value)
+        .flat_map(|directory| {
+            codex_executable_names()
+                .iter()
+                .map(move |file_name| directory.join(file_name))
+        })
+        .collect()
+}
+
+fn codex_fallback_candidate_paths<E>(env_value: E) -> Vec<PathBuf>
+where
+    E: Fn(&str) -> Option<OsString>,
+{
+    #[cfg(target_os = "windows")]
+    {
+        let mut candidates = Vec::new();
+        let mut seen = HashSet::new();
+
+        if let Some(app_data) = env_value("APPDATA") {
+            push_codex_candidate_dir(
+                PathBuf::from(app_data).join("npm"),
+                &mut candidates,
+                &mut seen,
+            );
+        }
+
+        if let Some(local_app_data) = env_value("LOCALAPPDATA") {
+            push_codex_candidate_dir(
+                PathBuf::from(local_app_data).join("pnpm"),
+                &mut candidates,
+                &mut seen,
+            );
+        }
+
+        if let Some(pnpm_home) = env_value("PNPM_HOME") {
+            push_codex_candidate_dir(PathBuf::from(pnpm_home), &mut candidates, &mut seen);
+        }
+
+        if let Some(user_profile) = env_value("USERPROFILE") {
+            let user_profile = PathBuf::from(user_profile);
+            push_codex_candidate_dir(
+                user_profile.join("AppData").join("Roaming").join("npm"),
+                &mut candidates,
+                &mut seen,
+            );
+            push_codex_candidate_dir(
+                user_profile.join("AppData").join("Local").join("pnpm"),
+                &mut candidates,
+                &mut seen,
+            );
+        }
+
+        candidates
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = env_value;
+        Vec::new()
+    }
+}
+
+fn push_codex_candidate_dir(
+    directory: PathBuf,
+    candidates: &mut Vec<PathBuf>,
+    seen: &mut HashSet<PathBuf>,
+) {
+    for file_name in codex_executable_names() {
+        let candidate = directory.join(file_name);
+        if seen.insert(candidate.clone()) {
+            candidates.push(candidate);
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn codex_executable_names() -> &'static [&'static str] {
+    &["codex.cmd", "codex.exe", "codex"]
+}
+
+#[cfg(not(target_os = "windows"))]
+fn codex_executable_names() -> &'static [&'static str] {
+    &["codex"]
+}
+
+fn codex_child_command(codex_path: &Path) -> Command {
+    let mut command = Command::new(codex_path);
+    configure_codex_child_process(&mut command);
+    command
+}
+
+#[cfg(target_os = "windows")]
+fn configure_codex_child_process(command: &mut Command) {
+    command.creation_flags(codex_child_process_creation_flags());
+}
+
+#[cfg(not(target_os = "windows"))]
+fn configure_codex_child_process(_command: &mut Command) {}
+
+#[cfg(target_os = "windows")]
+fn codex_child_process_creation_flags() -> u32 {
+    CREATE_NO_WINDOW
 }
 
 fn run_codex_agent_turn_with_child(
@@ -386,13 +565,21 @@ fn run_codex_agent_turn_with_child(
 }
 
 fn spawn_codex_app_server() -> Result<Child, CodexAgentError> {
-    Command::new("codex")
+    let codex_path = resolve_codex_command()?;
+    eprintln!("Starting Codex App Server: {}", codex_path.display());
+
+    codex_child_command(&codex_path)
         .args(["app-server", "--listen", "stdio://"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(|error| CodexAgentError::new(format!("failed to start codex app-server: {error}")))
+        .map_err(|error| {
+            CodexAgentError::new(format!(
+                "failed to start codex app-server with {}: {error}",
+                codex_path.display()
+            ))
+        })
 }
 
 fn send_json_line(stdin: &mut impl Write, message: &Value) -> Result<(), CodexAgentError> {
@@ -497,6 +684,10 @@ fn create_safe_work_dir() -> Result<String, CodexAgentError> {
 mod tests {
     use super::*;
     use serde_json::json;
+    use std::{
+        ffi::OsString,
+        path::{Path, PathBuf},
+    };
 
     #[test]
     fn request_builder_adds_jsonrpc_method_id_and_params() {
@@ -602,25 +793,93 @@ mod tests {
     #[test]
     fn diagnostics_reports_missing_codex_cli() {
         assert_eq!(
-            diagnostics_message(DiagnosticCommandStatus::NotFound, DiagnosticCommandStatus::Success),
-            "Codex CLIが見つかりません。CLIをインストールし、ログイン後に再診断してください。"
+            diagnostics_message(
+                DiagnosticCommandStatus::NotFound,
+                DiagnosticCommandStatus::Success,
+                None
+            ),
+            "Codex CLIが見つかりません。\nnpm / pnpm のグローバルインストール先を確認してください。\nCodex CLIのインストール後、codexにログインしてから再診断してください。"
         );
     }
 
     #[test]
     fn diagnostics_reports_missing_app_server_support() {
         assert_eq!(
-            diagnostics_message(DiagnosticCommandStatus::Success, DiagnosticCommandStatus::Failed),
-            "codex は見つかりましたが app-server を確認できませんでした。Codex CLIのバージョンを確認してください。"
+            diagnostics_message(
+                DiagnosticCommandStatus::Success,
+                DiagnosticCommandStatus::Failed,
+                Some(Path::new(r"C:\Users\teacher\AppData\Roaming\npm\codex.cmd"))
+            ),
+            "codex は見つかりましたが app-server を確認できませんでした。Codex CLIのバージョンとログイン状態を確認してください。\n使用中: C:\\Users\\teacher\\AppData\\Roaming\\npm\\codex.cmd"
         );
     }
 
     #[test]
     fn diagnostics_reports_ready_when_cli_and_app_server_are_available() {
         assert_eq!(
-            diagnostics_message(DiagnosticCommandStatus::Success, DiagnosticCommandStatus::Success),
-            "Codex接続の準備ができています。"
+            diagnostics_message(
+                DiagnosticCommandStatus::Success,
+                DiagnosticCommandStatus::Success,
+                Some(Path::new(r"C:\Users\teacher\AppData\Roaming\npm\codex.cmd"))
+            ),
+            "Codex接続の準備ができています。\n使用中: C:\\Users\\teacher\\AppData\\Roaming\\npm\\codex.cmd"
         );
+    }
+
+    fn fake_env_value(name: &str) -> Option<OsString> {
+        match name {
+            "APPDATA" => Some(OsString::from(r"C:\Users\teacher\AppData\Roaming")),
+            "LOCALAPPDATA" => Some(OsString::from(r"C:\Users\teacher\AppData\Local")),
+            "PNPM_HOME" => Some(OsString::from(r"C:\Users\teacher\.pnpm")),
+            "USERPROFILE" => Some(OsString::from(r"C:\Users\teacher")),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn codex_candidate_paths_include_npm_global_bin() {
+        let candidates = codex_fallback_candidate_paths(fake_env_value);
+
+        assert!(candidates.contains(&PathBuf::from(
+            r"C:\Users\teacher\AppData\Roaming\npm\codex.cmd"
+        )));
+        assert!(candidates.contains(&PathBuf::from(
+            r"C:\Users\teacher\AppData\Roaming\npm\codex.exe"
+        )));
+    }
+
+    #[test]
+    fn codex_candidate_paths_include_pnpm_global_bin() {
+        let candidates = codex_fallback_candidate_paths(fake_env_value);
+
+        assert!(candidates.contains(&PathBuf::from(
+            r"C:\Users\teacher\AppData\Local\pnpm\codex.cmd"
+        )));
+        assert!(candidates.contains(&PathBuf::from(
+            r"C:\Users\teacher\AppData\Local\pnpm\codex.exe"
+        )));
+        assert!(candidates.contains(&PathBuf::from(r"C:\Users\teacher\.pnpm\codex.cmd")));
+    }
+
+    #[test]
+    fn resolve_codex_command_uses_fallback_candidates_after_path_miss() {
+        let expected = PathBuf::from(r"C:\Users\teacher\AppData\Roaming\npm\codex.cmd");
+        let resolved = resolve_codex_command_with(
+            |name| match name {
+                "PATH" => Some(OsString::from(r"C:\missing-bin")),
+                _ => fake_env_value(name),
+            },
+            |path| path == expected,
+        )
+        .expect("fallback codex path should be resolved");
+
+        assert_eq!(resolved, expected);
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn codex_child_process_creation_flags_hide_windows_console() {
+        assert_eq!(codex_child_process_creation_flags(), 0x08000000);
     }
 
     #[test]

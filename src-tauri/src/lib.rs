@@ -1,6 +1,8 @@
 use arboard::{Clipboard, ImageData};
 use image::ImageReader;
 use serde::Serialize;
+#[cfg(target_os = "windows")]
+use std::os::windows::process::CommandExt;
 use std::{
     borrow::Cow,
     fs,
@@ -11,6 +13,9 @@ use std::{
 use tauri::{Manager, PhysicalPosition};
 
 mod codex_app_server;
+
+#[cfg(target_os = "windows")]
+const CREATE_NO_WINDOW: u32 = 0x08000000;
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -386,8 +391,20 @@ where
 }
 
 #[cfg(target_os = "windows")]
+fn windows_child_process_creation_flags() -> u32 {
+    CREATE_NO_WINDOW
+}
+
+#[cfg(target_os = "windows")]
+fn windows_hidden_command(program: &str) -> Command {
+    let mut command = Command::new(program);
+    command.creation_flags(windows_child_process_creation_flags());
+    command
+}
+
+#[cfg(target_os = "windows")]
 fn open_path_with_default_app(path: &Path) -> Result<(), String> {
-    Command::new("explorer")
+    windows_hidden_command("explorer")
         .arg(path)
         .spawn()
         .map_err(|error| format!("既定アプリを起動できませんでした: {error}"))?;
@@ -428,11 +445,18 @@ $dialog.ShowNewFolderButton = $false
 if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {{
   Write-Output $dialog.SelectedPath
 }}
-"#,
+        "#,
         escaped_description
     );
-    let output = Command::new("powershell")
-        .args(["-NoProfile", "-Sta", "-Command", &script])
+    let output = windows_hidden_command("powershell")
+        .args([
+            "-NoProfile",
+            "-WindowStyle",
+            "Hidden",
+            "-Sta",
+            "-Command",
+            &script,
+        ])
         .output()
         .map_err(|error| format!("フォルダ選択ダイアログを開けませんでした: {error}"))?;
 
@@ -593,6 +617,12 @@ mod tests {
 
         assert!(error.contains("文書を開けませんでした"));
         assert!(error.contains("blocked"));
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn windows_child_process_creation_flags_hide_console() {
+        assert_eq!(windows_child_process_creation_flags(), 0x08000000);
     }
 
     #[test]

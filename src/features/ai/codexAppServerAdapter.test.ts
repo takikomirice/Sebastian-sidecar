@@ -76,4 +76,24 @@ describe("createCodexAppServerAdapter", () => {
       consoleError.mockRestore();
     }
   });
+
+  it("preserves the user-facing message returned by the Tauri command", async () => {
+    const consoleError = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    tauriCoreMock.invoke.mockRejectedValue(
+      "Codex App Serverに接続できませんでした。\ncodex CLIがインストール済みか、ログイン済みかを確認してください。\n診断ボタンで検出状況を確認できます。"
+    );
+    const adapter = createCodexAppServerAdapter();
+
+    try {
+      await expect(
+        adapter.createAgentResponse({
+          mode: "research",
+          prompt: "prompt",
+          userInput: "調査相談"
+        })
+      ).rejects.toThrow("診断ボタンで検出状況を確認できます。");
+    } finally {
+      consoleError.mockRestore();
+    }
+  });
 });
