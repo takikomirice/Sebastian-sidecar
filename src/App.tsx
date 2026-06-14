@@ -1,4 +1,4 @@
-import { Copy, Edit3, ExternalLink, FilePlus2, FolderPlus, RefreshCw, Save, Search, Trash2, X } from "lucide-react";
+import { Copy, Edit3, ExternalLink, FilePlus2, FolderPlus, Plus, RefreshCw, Save, Search, Trash2, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { KeyboardEvent } from "react";
 import { createDefaultClipboardAdapter } from "./adapters/clipboard/clipboardAdapter";
@@ -30,24 +30,26 @@ import {
   isMockAgentEnabled,
   saveAgentAdapterKind
 } from "./features/ai/aiAdapterFactory";
-import { createLocalStorageDocumentRepository } from "./features/documents/documentRepository";
 import { getAdjacentDocumentPath } from "./features/documents/documentInteraction";
 import { getDocumentSearchResults } from "./features/documents/documentSearch";
 import type { DocumentAsset, DocumentFolder } from "./features/documents/documentTypes";
-import { createLocalStorageImageAssetsRepository } from "./features/images/imageAssetsRepository";
 import { getAdjacentImagePath, getVisibleImageSelectionPath, isImageCopyShortcut } from "./features/images/imageInteraction";
 import { getImageSearchResults } from "./features/images/imageSearch";
+import { ALL_MATERIAL_SETS_ID } from "./features/materialSets/materialSetsRepository";
 import { createPart, emptyPartDraft, tagsFromInput, updatePart } from "./features/parts/partFactory";
 import { getPartSearchResults, markPartUsed } from "./features/parts/partSearch";
-import { createLocalStoragePartsRepository } from "./features/parts/partsRepository";
 import { sampleParts } from "./features/parts/sampleParts";
 import { DEFAULT_SEARCH_TARGET, SEARCH_TARGET_OPTIONS, isSearchTarget, type SearchTarget } from "./features/search/searchTargets";
+import { createAppStorage } from "./features/storage/appStorage";
+import type { MaterialSet, SqliteAssetFolder } from "./features/storage/sqliteDatabase";
 import type { ImageAsset, ImageFolder } from "./types/image";
 import type { Part, PartDraft } from "./types/part";
 
-const repository = createLocalStoragePartsRepository();
-const imageRepository = createLocalStorageImageAssetsRepository();
-const documentRepository = createLocalStorageDocumentRepository();
+const appStorage = createAppStorage();
+const repository = appStorage.partsRepository;
+const imageRepository = appStorage.imageRepository;
+const documentRepository = appStorage.documentRepository;
+const materialSetsRepository = appStorage.materialSetsRepository;
 const clipboardAdapter = createDefaultClipboardAdapter();
 
 const IMAGE_PREVIEW_DEFAULT_HEIGHT_PX = 236;
@@ -108,6 +110,46 @@ const getUserFacingErrorMessage = (error: unknown, fallbackMessage: string): str
   return fallbackMessage;
 };
 
+const isPathInsideFolder = (filePath: string, folderPath: string): boolean => {
+  const normalizedFilePath = filePath.replace(/\//g, "\\").toLocaleLowerCase("ja-JP");
+  const normalizedFolderPath = folderPath.replace(/\//g, "\\").replace(/\\+$/, "").toLocaleLowerCase("ja-JP");
+
+  return normalizedFilePath === normalizedFolderPath || normalizedFilePath.startsWith(`${normalizedFolderPath}\\`);
+};
+
+const filterImagesByMaterialSetFolders = (
+  sourceImages: ImageAsset[],
+  materialSetFolders: SqliteAssetFolder[]
+): ImageAsset[] => {
+  const imageFolders = materialSetFolders.filter((folder) => folder.kind === "image");
+
+  if (imageFolders.length === 0) {
+    return [];
+  }
+
+  return sourceImages.filter((image) =>
+    imageFolders.some((folder) => isPathInsideFolder(image.filePath, folder.path))
+  );
+};
+
+const filterDocumentsByMaterialSetFolders = (
+  sourceDocuments: DocumentAsset[],
+  materialSetFolders: SqliteAssetFolder[]
+): DocumentAsset[] => {
+  const documentFolders = materialSetFolders.filter((folder) => folder.kind === "document");
+
+  if (documentFolders.length === 0) {
+    return [];
+  }
+
+  return sourceDocuments.filter((document) =>
+    documentFolders.some((folder) => isPathInsideFolder(document.filePath, folder.path))
+  );
+};
+
+const getMaterialSetFolderPaths = (materialSetFolders: SqliteAssetFolder[], kind: SqliteAssetFolder["kind"]): string[] =>
+  Array.from(new Set(materialSetFolders.filter((folder) => folder.kind === kind).map((folder) => folder.path)));
+
 function App() {
   const isAgentAdapterSelectEnabled = isMockAgentEnabled(import.meta.env);
   const [parts, setParts] = useState<Part[]>([]);
@@ -115,6 +157,12 @@ function App() {
   const [images, setImages] = useState<ImageAsset[]>([]);
   const [documentFolders, setDocumentFolders] = useState<DocumentFolder[]>([]);
   const [documents, setDocuments] = useState<DocumentAsset[]>([]);
+  const [materialSets, setMaterialSets] = useState<MaterialSet[]>([]);
+  const [selectedMaterialSetId, setSelectedMaterialSetId] = useState(ALL_MATERIAL_SETS_ID);
+  const [selectedMaterialSetFolders, setSelectedMaterialSetFolders] = useState<SqliteAssetFolder[]>([]);
+  const [selectedMaterialSetPartIds, setSelectedMaterialSetPartIds] = useState<string[]>([]);
+  const [isMaterialSetEditorOpen, setIsMaterialSetEditorOpen] = useState(false);
+  const [materialSetDraft, setMaterialSetDraft] = useState({ name: "", description: "", agentInstructions: "" });
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [selectedImagePath, setSelectedImagePath] = useState<string | null>(null);
   const [selectedDocumentPath, setSelectedDocumentPath] = useState<string | null>(null);
@@ -164,21 +212,56 @@ function App() {
   const agentInputRef = useRef<HTMLTextAreaElement | null>(null);
   const aiAdapter = useMemo(() => createAiAdapterByKind(agentAdapterKind), [agentAdapterKind]);
 
+  const selectedMaterialSet = useMemo(
+    () => materialSets.find((materialSet) => materialSet.id === selectedMaterialSetId) ?? null,
+    [materialSets, selectedMaterialSetId]
+  );
+  const isAllMaterialSetsSelected = selectedMaterialSetId === ALL_MATERIAL_SETS_ID;
+  const visibleParts = useMemo(
+    () =>
+      isAllMaterialSetsSelected
+        ? parts
+        : parts.filter((part) => selectedMaterialSetPartIds.includes(part.id)),
+    [isAllMaterialSetsSelected, parts, selectedMaterialSetPartIds]
+  );
+  const visibleImages = useMemo(
+    () =>
+      isAllMaterialSetsSelected
+        ? images
+        : filterImagesByMaterialSetFolders(images, selectedMaterialSetFolders),
+    [images, isAllMaterialSetsSelected, selectedMaterialSetFolders]
+  );
+  const visibleDocuments = useMemo(
+    () =>
+      isAllMaterialSetsSelected
+        ? documents
+        : filterDocumentsByMaterialSetFolders(documents, selectedMaterialSetFolders),
+    [documents, isAllMaterialSetsSelected, selectedMaterialSetFolders]
+  );
+  const visibleImageFolderCount = isAllMaterialSetsSelected
+    ? imageFolders.length
+    : selectedMaterialSetFolders.filter((folder) => folder.kind === "image").length;
+  const visibleDocumentFolderCount = isAllMaterialSetsSelected
+    ? documentFolders.length
+    : selectedMaterialSetFolders.filter((folder) => folder.kind === "document").length;
+  const isImageIndexEmpty = visibleImageFolderCount > 0 && visibleImages.length === 0;
+  const isDocumentIndexEmpty = visibleDocumentFolderCount > 0 && visibleDocuments.length === 0;
+
   const selectedPart = useMemo(
-    () => parts.find((part) => part.id === selectedId) ?? null,
-    [parts, selectedId]
+    () => visibleParts.find((part) => part.id === selectedId) ?? null,
+    [selectedId, visibleParts]
   );
 
-  const searchResults = useMemo(() => getPartSearchResults(parts, query), [parts, query]);
-  const imageSearchResults = useMemo(() => getImageSearchResults(images, query), [images, query]);
-  const documentSearchResults = useMemo(() => getDocumentSearchResults(documents, query), [documents, query]);
+  const searchResults = useMemo(() => getPartSearchResults(visibleParts, query), [visibleParts, query]);
+  const imageSearchResults = useMemo(() => getImageSearchResults(visibleImages, query), [visibleImages, query]);
+  const documentSearchResults = useMemo(() => getDocumentSearchResults(visibleDocuments, query), [visibleDocuments, query]);
   const selectedImage = useMemo(
-    () => images.find((image) => image.filePath === selectedImagePath) ?? null,
-    [images, selectedImagePath]
+    () => visibleImages.find((image) => image.filePath === selectedImagePath) ?? null,
+    [selectedImagePath, visibleImages]
   );
   const selectedDocument = useMemo(
-    () => documents.find((document) => document.filePath === selectedDocumentPath) ?? null,
-    [documents, selectedDocumentPath]
+    () => visibleDocuments.find((document) => document.filePath === selectedDocumentPath) ?? null,
+    [selectedDocumentPath, visibleDocuments]
   );
   const selectedImagePreviewUrl = useMemo(
     () => (selectedImage ? imageRepository.imagePathToPreviewUrl(selectedImage.filePath) : ""),
@@ -221,26 +304,86 @@ function App() {
     setStatus("文書を選択中");
   };
 
+  const refreshMaterialSetLinks = async (materialSetId: string) => {
+    if (materialSetId === ALL_MATERIAL_SETS_ID) {
+      setSelectedMaterialSetFolders([]);
+      setSelectedMaterialSetPartIds([]);
+      return;
+    }
+
+    const [folders, partIds] = await Promise.all([
+      materialSetsRepository.listFolders(materialSetId),
+      materialSetsRepository.listPartIds(materialSetId)
+    ]);
+    setSelectedMaterialSetFolders(folders);
+    setSelectedMaterialSetPartIds(partIds);
+  };
+
+  const selectMaterialSet = async (materialSetId: string) => {
+    const nextMaterialSetId =
+      materialSetId === ALL_MATERIAL_SETS_ID || materialSets.some((materialSet) => materialSet.id === materialSetId)
+        ? materialSetId
+        : ALL_MATERIAL_SETS_ID;
+
+    setSelectedMaterialSetId(nextMaterialSetId);
+    await materialSetsRepository.saveLastSelectedId(nextMaterialSetId);
+    await refreshMaterialSetLinks(nextMaterialSetId);
+    setSelectedImagePath(null);
+    setSelectedDocumentPath(null);
+    setSelectedId(null);
+    setStatus(nextMaterialSetId === ALL_MATERIAL_SETS_ID ? "すべての教材セット" : "教材セットを選択しました");
+  };
+
+  useEffect(() => {
+    const loadMaterialSets = async () => {
+      try {
+        await appStorage.ensureInitialized();
+        const storedMaterialSets = await materialSetsRepository.list();
+        const restoredId = await materialSetsRepository.loadLastSelectedId();
+        const nextSelectedId =
+          restoredId === ALL_MATERIAL_SETS_ID ||
+          storedMaterialSets.some((materialSet) => materialSet.id === restoredId)
+            ? restoredId
+            : ALL_MATERIAL_SETS_ID;
+
+        setMaterialSets(storedMaterialSets);
+        setSelectedMaterialSetId(nextSelectedId);
+        await refreshMaterialSetLinks(nextSelectedId);
+      } catch (error) {
+        console.error("Failed to load material sets.", error);
+        setStatus("教材セットの読み込みに失敗しました");
+      }
+    };
+
+    void loadMaterialSets();
+  }, []);
+
   useEffect(() => {
     const loadParts = async () => {
-      const storedParts = await repository.list();
+      try {
+        await appStorage.ensureInitialized();
+        const storedParts = await repository.list();
 
-      if (storedParts.length > 0) {
-        setParts(storedParts);
-        setSelectedId(storedParts[0].id);
-        setDraft(draftFromPart(storedParts[0]));
-        setTagInput(storedParts[0].tags.join(", "));
-        return;
+        if (storedParts.length > 0) {
+          setParts(storedParts);
+          setSelectedId(storedParts[0].id);
+          setDraft(draftFromPart(storedParts[0]));
+          setTagInput(storedParts[0].tags.join(", "));
+          return;
+        }
+
+        for (const part of sampleParts) {
+          await repository.save(part);
+        }
+
+        setParts(sampleParts);
+        setSelectedId(sampleParts[0].id);
+        setDraft(draftFromPart(sampleParts[0]));
+        setTagInput(sampleParts[0].tags.join(", "));
+      } catch (error) {
+        console.error("Failed to load parts.", error);
+        setStatus("パーツの読み込みに失敗しました");
       }
-
-      for (const part of sampleParts) {
-        await repository.save(part);
-      }
-
-      setParts(sampleParts);
-      setSelectedId(sampleParts[0].id);
-      setDraft(draftFromPart(sampleParts[0]));
-      setTagInput(sampleParts[0].tags.join(", "));
     };
 
     void loadParts();
@@ -249,6 +392,7 @@ function App() {
   useEffect(() => {
     const loadImages = async () => {
       try {
+        await appStorage.ensureInitialized();
         const folders = await imageRepository.listFolders();
         setImageFolders(folders);
 
@@ -272,6 +416,7 @@ function App() {
   useEffect(() => {
     const loadDocuments = async () => {
       try {
+        await appStorage.ensureInitialized();
         const folders = await documentRepository.listFolders();
         setDocumentFolders(folders);
 
@@ -302,6 +447,29 @@ function App() {
       setSelectedImagePath(nextPath);
     }
   }, [imageSearchResults, searchTarget, selectedImagePath]);
+
+  useEffect(() => {
+    if (searchTarget !== "parts") {
+      return;
+    }
+
+    if (searchResults.length === 0) {
+      if (selectedId !== null) {
+        setSelectedId(null);
+        setDraft(emptyPartDraft());
+        setTagInput("");
+      }
+      return;
+    }
+
+    if (selectedId && searchResults.some((part) => part.id === selectedId)) {
+      return;
+    }
+
+    setSelectedId(searchResults[0].id);
+    setDraft(draftFromPart(searchResults[0]));
+    setTagInput(searchResults[0].tags.join(", "));
+  }, [searchResults, searchTarget, selectedId]);
 
   useEffect(() => {
     if (searchTarget !== "documents") {
@@ -382,6 +550,73 @@ function App() {
     setStatus("文書を選択中");
   };
 
+  const openMaterialSetEditor = (materialSet: MaterialSet) => {
+    setMaterialSetDraft({
+      name: materialSet.name,
+      description: materialSet.description,
+      agentInstructions: materialSet.agentInstructions
+    });
+    setIsMaterialSetEditorOpen(true);
+  };
+
+  const createMaterialSet = async () => {
+    try {
+      const materialSet = await materialSetsRepository.create({
+        name: "新しい教材セット",
+        description: "",
+        agentInstructions: ""
+      });
+      const nextMaterialSets = await materialSetsRepository.list();
+      setMaterialSets(nextMaterialSets);
+      setSelectedMaterialSetId(materialSet.id);
+      await materialSetsRepository.saveLastSelectedId(materialSet.id);
+      await refreshMaterialSetLinks(materialSet.id);
+      openMaterialSetEditor(materialSet);
+      setStatus("教材セットを作成しました");
+    } catch (error) {
+      console.error("Failed to create material set.", error);
+      setStatus("教材セットの作成に失敗しました");
+    }
+  };
+
+  const saveMaterialSet = async () => {
+    if (!selectedMaterialSet) {
+      return;
+    }
+
+    try {
+      const materialSet = await materialSetsRepository.update(selectedMaterialSet.id, materialSetDraft);
+      const nextMaterialSets = await materialSetsRepository.list();
+      setMaterialSets(nextMaterialSets);
+      setSelectedMaterialSetId(materialSet.id);
+      setIsMaterialSetEditorOpen(false);
+      setStatus("教材セットを保存しました");
+    } catch (error) {
+      console.error("Failed to save material set.", error);
+      setStatus("教材セットの保存に失敗しました");
+    }
+  };
+
+  const deleteSelectedMaterialSet = async () => {
+    if (!selectedMaterialSet) {
+      return;
+    }
+
+    try {
+      await materialSetsRepository.delete(selectedMaterialSet.id);
+      const nextMaterialSets = await materialSetsRepository.list();
+      setMaterialSets(nextMaterialSets);
+      setSelectedMaterialSetId(ALL_MATERIAL_SETS_ID);
+      await materialSetsRepository.saveLastSelectedId(ALL_MATERIAL_SETS_ID);
+      await refreshMaterialSetLinks(ALL_MATERIAL_SETS_ID);
+      setIsMaterialSetEditorOpen(false);
+      setStatus("教材セットを削除しました");
+    } catch (error) {
+      console.error("Failed to delete material set.", error);
+      setStatus("教材セットの削除に失敗しました");
+    }
+  };
+
   const startNewPart = () => {
     setSelectedId(null);
     setDraft(emptyPartDraft());
@@ -399,6 +634,11 @@ function App() {
         return;
       }
 
+      if (!isAllMaterialSetsSelected) {
+        await materialSetsRepository.addFolder(selectedMaterialSetId, "image", folder.path);
+        await refreshMaterialSetLinks(selectedMaterialSetId);
+      }
+
       const nextFolders = await imageRepository.listFolders();
       const nextImages = await imageRepository.listImages();
       setImageFolders(nextFolders);
@@ -406,7 +646,7 @@ function App() {
       setSelectedImagePath(nextImages[0]?.filePath ?? null);
       setImageError("");
       setSearchTarget("images");
-      setStatus(`画像フォルダを追加しました: ${folder.path}`);
+      setStatus("画像フォルダを追加しました");
     } catch (error) {
       console.error("Failed to add image folder.", error);
       setImageError("画像フォルダの追加に失敗しました。");
@@ -423,6 +663,11 @@ function App() {
         return;
       }
 
+      if (!isAllMaterialSetsSelected) {
+        await materialSetsRepository.addFolder(selectedMaterialSetId, "document", folder.path);
+        await refreshMaterialSetLinks(selectedMaterialSetId);
+      }
+
       const nextFolders = await documentRepository.listFolders();
       const nextDocuments = await documentRepository.listDocuments();
       setDocumentFolders(nextFolders);
@@ -430,7 +675,7 @@ function App() {
       setSelectedDocumentPath(nextDocuments[0]?.filePath ?? null);
       setDocumentError("");
       setSearchTarget("documents");
-      setStatus(`文書フォルダを追加しました: ${folder.path}`);
+      setStatus("文書フォルダを追加しました");
     } catch (error) {
       console.error("Failed to add document folder.", error);
       setDocumentError("文書フォルダの追加に失敗しました");
@@ -439,7 +684,7 @@ function App() {
   };
 
   const reloadImages = async () => {
-    if (isReloadingImagesRef.current || imageFolders.length === 0) {
+    if (isReloadingImagesRef.current || visibleImageFolderCount === 0) {
       return;
     }
 
@@ -450,11 +695,14 @@ function App() {
 
     try {
       const nextFolders = await imageRepository.listFolders();
-      const nextImages = await imageRepository.listImages();
+      const reloadFolderPaths = isAllMaterialSetsSelected
+        ? undefined
+        : getMaterialSetFolderPaths(selectedMaterialSetFolders, "image");
+      const nextImages = await imageRepository.reloadImages(reloadFolderPaths);
       setImageFolders(nextFolders);
       setImages(nextImages);
       setSelectedImagePath(getVisibleImageSelectionPath(nextImages, selectedImagePath));
-      setStatus("画像を再読込しました");
+      setStatus(isAllMaterialSetsSelected ? "画像を再読込しました" : "教材セットの画像を再読込しました");
     } catch (error) {
       console.error("Failed to reload images.", error);
       setImageError("画像の再読込に失敗しました。");
@@ -466,7 +714,7 @@ function App() {
   };
 
   const reloadDocuments = async () => {
-    if (isReloadingDocumentsRef.current || documentFolders.length === 0) {
+    if (isReloadingDocumentsRef.current || visibleDocumentFolderCount === 0) {
       return;
     }
 
@@ -477,7 +725,10 @@ function App() {
 
     try {
       const nextFolders = await documentRepository.listFolders();
-      const nextDocuments = await documentRepository.listDocuments();
+      const reloadFolderPaths = isAllMaterialSetsSelected
+        ? undefined
+        : getMaterialSetFolderPaths(selectedMaterialSetFolders, "document");
+      const nextDocuments = await documentRepository.reloadDocuments(reloadFolderPaths);
       const nextSelectedPath =
         selectedDocumentPath && nextDocuments.some((document) => document.filePath === selectedDocumentPath)
           ? selectedDocumentPath
@@ -486,7 +737,7 @@ function App() {
       setDocumentFolders(nextFolders);
       setDocuments(nextDocuments);
       setSelectedDocumentPath(nextSelectedPath);
-      setStatus("文書を再読込しました");
+      setStatus(isAllMaterialSetsSelected ? "文書を再読込しました" : "教材セットの文書を再読込しました");
     } catch (error) {
       console.error("Failed to reload documents.", error);
       setDocumentError("文書の再読込に失敗しました。");
@@ -505,6 +756,10 @@ function App() {
     const part = selectedPart ? updatePart(selectedPart, normalizedDraft) : createPart(normalizedDraft);
 
     await repository.save(part);
+    if (!isAllMaterialSetsSelected) {
+      await materialSetsRepository.addPart(selectedMaterialSetId, part.id);
+      await refreshMaterialSetLinks(selectedMaterialSetId);
+    }
     await refreshParts(part.id);
     setDraft(draftFromPart(part));
     setTagInput(part.tags.join(", "));
@@ -608,6 +863,7 @@ function App() {
     try {
       const prompt = composeAgentPrompt({
         profileInstructions: loadAgentProfileInstructions(),
+        materialSetInstructions: selectedMaterialSet?.agentInstructions ?? "",
         userInput
       });
       const response = await aiAdapter.createAgentResponse({
@@ -643,6 +899,7 @@ function App() {
   const changeAgentAdapterKind = (kind: AgentAdapterKind) => {
     setAgentAdapterKind(kind);
     saveAgentAdapterKind(kind);
+    void appStorage.saveAgentAdapterKind(kind);
     setAgentError("");
     setAgentStatus(kind === "codex" ? "Codex接続を選択しました" : "mock接続を選択しました");
   };
@@ -650,6 +907,7 @@ function App() {
   const changeAgentReasoningEffort = (effort: AgentReasoningEffort) => {
     setAgentReasoningEffort(effort);
     saveAgentReasoningEffort(effort);
+    void appStorage.saveAgentReasoningEffort(effort);
   };
 
   const runAgentDiagnostics = async () => {
@@ -907,6 +1165,83 @@ function App() {
       ) : (
         <>
           <section className="section searchPanel" aria-label="候補検索" onKeyDown={handleSearchPanelKeyDown}>
+        <div className="materialSetBar">
+          <label className="materialSetSelectLabel">
+            <span>教材セット</span>
+            <select
+              aria-label="教材セット"
+              className="materialSetSelect"
+              value={selectedMaterialSetId}
+              onChange={(event) => {
+                void selectMaterialSet(event.target.value);
+              }}
+            >
+              <option value={ALL_MATERIAL_SETS_ID}>すべて</option>
+              {materialSets.map((materialSet) => (
+                <option key={materialSet.id} value={materialSet.id}>
+                  {materialSet.name}
+                </option>
+              ))}
+            </select>
+          </label>
+          <div className="materialSetActions">
+            <IconButton icon={<Plus size={14} />} label="教材セット追加" onClick={createMaterialSet} />
+            <IconButton
+              disabled={!selectedMaterialSet}
+              icon={<Edit3 size={14} />}
+              label="教材セット編集"
+              onClick={() => {
+                if (selectedMaterialSet) {
+                  openMaterialSetEditor(selectedMaterialSet);
+                }
+              }}
+            />
+            <IconButton
+              disabled={!selectedMaterialSet}
+              icon={<Trash2 size={14} />}
+              label="教材セット削除"
+              onClick={deleteSelectedMaterialSet}
+              variant="danger"
+            />
+          </div>
+        </div>
+        {isMaterialSetEditorOpen && selectedMaterialSet ? (
+          <div className="materialSetEditor">
+            <label>
+              教材セット名
+              <input
+                aria-label="教材セット名"
+                value={materialSetDraft.name}
+                onChange={(event) => setMaterialSetDraft((current) => ({ ...current, name: event.target.value }))}
+              />
+            </label>
+            <label>
+              説明
+              <input
+                aria-label="教材セット説明"
+                value={materialSetDraft.description}
+                onChange={(event) =>
+                  setMaterialSetDraft((current) => ({ ...current, description: event.target.value }))
+                }
+              />
+            </label>
+            <label className="wide">
+              AGENT初期指示
+              <textarea
+                aria-label="教材セットAGENT指示"
+                rows={3}
+                value={materialSetDraft.agentInstructions}
+                onChange={(event) =>
+                  setMaterialSetDraft((current) => ({ ...current, agentInstructions: event.target.value }))
+                }
+              />
+            </label>
+            <div className="buttonRow compact">
+              <IconButton icon={<Save size={14} />} label="教材セット保存" onClick={saveMaterialSet} variant="primary" />
+              <IconButton icon={<X size={14} />} label="教材セット編集を閉じる" onClick={() => setIsMaterialSetEditorOpen(false)} />
+            </div>
+          </div>
+        ) : null}
         <div className="searchRow">
           <label className="searchBox">
             <Search size={16} aria-hidden="true" />
@@ -950,7 +1285,7 @@ function App() {
             ) : searchTarget === "documents" ? (
               <>
                 <IconButton
-                  disabled={documentFolders.length === 0 || isReloadingDocuments}
+                  disabled={visibleDocumentFolderCount === 0 || isReloadingDocuments}
                   icon={<RefreshCw size={14} />}
                   label={isReloadingDocuments ? "再読込中" : "再読込"}
                   onClick={reloadDocuments}
@@ -960,7 +1295,7 @@ function App() {
             ) : (
               <>
                 <IconButton
-                  disabled={imageFolders.length === 0 || isReloadingImages}
+                  disabled={visibleImageFolderCount === 0 || isReloadingImages}
                   icon={<RefreshCw size={14} />}
                   label={isReloadingImages ? "再読込中" : "再読込"}
                   onClick={reloadImages}
@@ -1028,20 +1363,37 @@ function App() {
                 </button>
               ))}
           {searchTarget === "parts" && searchResults.length === 0 ? (
-            <p className="emptyText">候補はありません。検索語を短くするか、新規作成してください。</p>
+            <p className="emptyText">候補はありません。検索語を短くするか、教材セットを切り替えるか、新規作成してください。</p>
           ) : null}
           {searchTarget === "images" && imageError ? <p className="errorText listMessage">{imageError}</p> : null}
-          {searchTarget === "documents" && documentFolders.length === 0 ? (
-            <p className="emptyText">文書フォルダを追加してください。</p>
+          {searchTarget === "documents" && visibleDocumentFolderCount === 0 ? (
+            <p className="emptyText">
+              {isAllMaterialSetsSelected ? "文書フォルダを追加してください。" : "この教材セットに文書フォルダを追加するか、教材セットを切り替えてください。"}
+            </p>
           ) : null}
-          {searchTarget === "documents" && documentFolders.length > 0 && documentSearchResults.length === 0 ? (
-            <p className="emptyText">文書候補はありません。検索語を短くするか、再読込してください。</p>
+          {searchTarget === "documents" && isDocumentIndexEmpty ? (
+            <p className="emptyText">候補はまだ索引されていません。再読込してください。</p>
           ) : null}
-          {searchTarget === "images" && imageFolders.length === 0 ? (
-            <p className="emptyText">画像フォルダを追加してください。</p>
+          {searchTarget === "documents" &&
+          visibleDocumentFolderCount > 0 &&
+          !isDocumentIndexEmpty &&
+          documentSearchResults.length === 0 ? (
+            <p className="emptyText">
+              文書候補はありません。検索語を短くするか、教材セットを切り替えるか、再読込してください。
+            </p>
           ) : null}
-          {searchTarget === "images" && imageFolders.length > 0 && imageSearchResults.length === 0 ? (
-            <p className="emptyText">画像候補はありません。検索語を短くするか、再読込してください。</p>
+          {searchTarget === "images" && visibleImageFolderCount === 0 ? (
+            <p className="emptyText">
+              {isAllMaterialSetsSelected ? "画像フォルダを追加してください。" : "この教材セットに画像フォルダを追加するか、教材セットを切り替えてください。"}
+            </p>
+          ) : null}
+          {searchTarget === "images" && isImageIndexEmpty ? (
+            <p className="emptyText">候補はまだ索引されていません。再読込してください。</p>
+          ) : null}
+          {searchTarget === "images" && visibleImageFolderCount > 0 && !isImageIndexEmpty && imageSearchResults.length === 0 ? (
+            <p className="emptyText">
+              画像候補はありません。検索語を短くするか、教材セットを切り替えるか、再読込してください。
+            </p>
           ) : null}
         </div>
       </section>

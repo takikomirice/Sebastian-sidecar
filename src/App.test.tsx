@@ -188,6 +188,7 @@ describe("App", () => {
 
     expect(await screen.findByRole("button", { name: "文書候補: photosynthesis.pdf" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "文書候補: edo-print.docx" })).toBeInTheDocument();
+    expect(screen.queryByText("C:\\Docs")).not.toBeInTheDocument();
 
     const preview = getPreviewSection();
     expect(within(preview).getByRole("heading", { name: "photosynthesis.pdf" })).toBeInTheDocument();
@@ -875,7 +876,9 @@ describe("App", () => {
     await waitForInitialAppLoad();
     fireEvent.change(screen.getByRole("textbox", { name: "候補検索" }), { target: { value: "zzzz" } });
 
-    expect(await screen.findByText("画像候補はありません。検索語を短くするか、再読込してください。")).toBeInTheDocument();
+    expect(
+      await screen.findByText("画像候補はありません。検索語を短くするか、教材セットを切り替えるか、再読込してください。")
+    ).toBeInTheDocument();
   });
 
   it("suggests the next action when document search has no results", async () => {
@@ -900,7 +903,163 @@ describe("App", () => {
     fireEvent.change(screen.getByRole("combobox", { name: "検索対象" }), { target: { value: "documents" } });
     fireEvent.change(screen.getByRole("textbox", { name: "候補検索" }), { target: { value: "zzzz" } });
 
-    expect(await screen.findByText("文書候補はありません。検索語を短くするか、再読込してください。")).toBeInTheDocument();
+    expect(
+      await screen.findByText("文書候補はありません。検索語を短くするか、教材セットを切り替えるか、再読込してください。")
+    ).toBeInTheDocument();
+  });
+
+  it("creates a material set and filters image folders linked while it is selected", async () => {
+    const biologyImage = {
+      ...sampleImage,
+      id: "C:\\BioImages\\cell.jpg",
+      fileName: "cell.jpg",
+      filePath: "C:\\BioImages\\cell.jpg",
+      parentPath: "C:\\BioImages",
+      parentFolderName: "BioImages"
+    };
+    const commonImage = {
+      ...secondSampleImage,
+      id: "C:\\CommonImages\\map.png",
+      fileName: "map.png",
+      filePath: "C:\\CommonImages\\map.png",
+      parentPath: "C:\\CommonImages",
+      parentFolderName: "CommonImages"
+    };
+    tauriCoreMock.invoke.mockImplementation((command: string, args?: { folderPath?: string }) => {
+      if (command === "select_image_folder") {
+        const selectCount = tauriCoreMock.invoke.mock.calls.filter(([calledCommand]) => calledCommand === command).length;
+        return Promise.resolve(selectCount === 1 ? "C:\\BioImages" : "C:\\CommonImages");
+      }
+
+      if (command === "scan_image_folder") {
+        return Promise.resolve(args?.folderPath === "C:\\BioImages" ? [biologyImage] : [commonImage]);
+      }
+
+      return Promise.resolve(null);
+    });
+
+    render(<App />);
+    await waitForInitialAppLoad();
+
+    fireEvent.click(screen.getByRole("button", { name: "教材セット追加" }));
+    fireEvent.change(await screen.findByRole("textbox", { name: "教材セット名" }), { target: { value: "生物基礎" } });
+    fireEvent.click(screen.getByRole("button", { name: "教材セット保存" }));
+    await waitFor(() => expect(screen.queryByRole("textbox", { name: "教材セット名" })).not.toBeInTheDocument());
+    const materialSetId = (screen.getByRole("combobox", { name: "教材セット" }) as HTMLSelectElement).value;
+
+    fireEvent.click(screen.getByRole("button", { name: "画像フォルダ" }));
+    expect(await screen.findByRole("button", { name: "画像候補: cell.jpg" })).toBeInTheDocument();
+    expect(screen.queryByText("C:\\BioImages")).not.toBeInTheDocument();
+
+    fireEvent.change(screen.getByRole("combobox", { name: "教材セット" }), { target: { value: "__all__" } });
+    fireEvent.click(screen.getByRole("button", { name: "画像フォルダ" }));
+    expect(await screen.findByRole("button", { name: "画像候補: map.png" })).toBeInTheDocument();
+
+    fireEvent.change(screen.getByRole("combobox", { name: "教材セット" }), { target: { value: materialSetId } });
+
+    expect(await screen.findByRole("button", { name: "画像候補: cell.jpg" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "画像候補: map.png" })).not.toBeInTheDocument();
+  });
+
+  it("links document folders to the selected material set and suggests switching sets on empty results", async () => {
+    const biologyDocument = {
+      ...samplePdfDocument,
+      id: "C:\\BioDocs\\photosynthesis.pdf",
+      filePath: "C:\\BioDocs\\photosynthesis.pdf",
+      parentPath: "C:\\BioDocs",
+      parentFolderName: "BioDocs"
+    };
+    const testDocument = {
+      ...sampleDocxDocument,
+      id: "C:\\TestDocs\\exam.docx",
+      fileName: "exam.docx",
+      filePath: "C:\\TestDocs\\exam.docx",
+      parentPath: "C:\\TestDocs",
+      parentFolderName: "TestDocs"
+    };
+    tauriCoreMock.invoke.mockImplementation((command: string, args?: { folderPath?: string }) => {
+      if (command === "scan_image_folder") {
+        return Promise.resolve([]);
+      }
+
+      if (command === "select_document_folder") {
+        const selectCount = tauriCoreMock.invoke.mock.calls.filter(([calledCommand]) => calledCommand === command).length;
+        return Promise.resolve(selectCount === 1 ? "C:\\BioDocs" : "C:\\TestDocs");
+      }
+
+      if (command === "scan_document_folder") {
+        return Promise.resolve(args?.folderPath === "C:\\BioDocs" ? [biologyDocument] : [testDocument]);
+      }
+
+      return Promise.resolve(null);
+    });
+
+    render(<App />);
+    await waitForInitialAppLoad();
+    fireEvent.change(screen.getByRole("combobox", { name: "検索対象" }), { target: { value: "documents" } });
+
+    fireEvent.click(screen.getByRole("button", { name: "教材セット追加" }));
+    fireEvent.change(await screen.findByRole("textbox", { name: "教材セット名" }), { target: { value: "生物基礎" } });
+    fireEvent.click(screen.getByRole("button", { name: "教材セット保存" }));
+    await waitFor(() => expect(screen.queryByRole("textbox", { name: "教材セット名" })).not.toBeInTheDocument());
+    const materialSetId = (screen.getByRole("combobox", { name: "教材セット" }) as HTMLSelectElement).value;
+
+    fireEvent.click(screen.getByRole("button", { name: "文書フォルダ" }));
+    expect(await screen.findByRole("button", { name: "文書候補: photosynthesis.pdf" })).toBeInTheDocument();
+
+    fireEvent.change(screen.getByRole("combobox", { name: "教材セット" }), { target: { value: "__all__" } });
+    fireEvent.click(screen.getByRole("button", { name: "文書フォルダ" }));
+    expect(await screen.findByRole("button", { name: "文書候補: exam.docx" })).toBeInTheDocument();
+
+    fireEvent.change(screen.getByRole("combobox", { name: "教材セット" }), { target: { value: materialSetId } });
+    fireEvent.change(screen.getByRole("textbox", { name: "候補検索" }), { target: { value: "exam" } });
+
+    expect(
+      await screen.findByText("文書候補はありません。検索語を短くするか、教材セットを切り替えるか、再読込してください。")
+    ).toBeInTheDocument();
+  });
+
+  it("restores the last selected material set and adds its instructions to AGENT prompts", async () => {
+    tauriCoreMock.invoke.mockImplementation((command: string) => {
+      if (command === "scan_image_folder") {
+        return Promise.resolve([]);
+      }
+
+      if (command === "codex_agent_turn") {
+        return Promise.resolve("Codex回答");
+      }
+
+      return Promise.resolve(null);
+    });
+    const { unmount } = render(<App />);
+    await waitForInitialAppLoad();
+
+    fireEvent.click(screen.getByRole("button", { name: "教材セット追加" }));
+    fireEvent.change(await screen.findByRole("textbox", { name: "教材セット名" }), { target: { value: "実験プリント" } });
+    fireEvent.change(screen.getByRole("textbox", { name: "教材セットAGENT指示" }), {
+      target: { value: "安全上の注意、仮説、操作、考察の問いを重視。" }
+    });
+    fireEvent.click(screen.getByRole("button", { name: "教材セット保存" }));
+    await waitFor(() => expect(screen.queryByRole("textbox", { name: "教材セット名" })).not.toBeInTheDocument());
+    const selectedMaterialSetId = (screen.getByRole("combobox", { name: "教材セット" }) as HTMLSelectElement).value;
+    unmount();
+
+    render(<App />);
+    await waitForInitialAppLoad();
+    expect(screen.getByRole("combobox", { name: "教材セット" })).toHaveValue(selectedMaterialSetId);
+
+    fireEvent.click(screen.getByRole("button", { name: "AGENT" }));
+    fireEvent.change(screen.getByRole("textbox", { name: "AGENT入力" }), {
+      target: { value: "考察の問いを作って" }
+    });
+    fireEvent.click(screen.getByRole("button", { name: "送信" }));
+
+    await waitFor(() =>
+      expect(tauriCoreMock.invoke).toHaveBeenCalledWith("codex_agent_turn", {
+        effort: "high",
+        prompt: expect.stringContaining("安全上の注意、仮説、操作、考察の問いを重視。")
+      })
+    );
   });
 
   it("disables image copy while the selected image is being copied", async () => {

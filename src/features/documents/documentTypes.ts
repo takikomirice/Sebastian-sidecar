@@ -10,6 +10,7 @@ export type DocumentAsset = {
   parentFolderName: string;
   extension: string;
   modifiedAt: string;
+  size?: number;
   kind: "document";
 };
 

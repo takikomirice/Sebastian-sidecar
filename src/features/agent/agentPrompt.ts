@@ -8,14 +8,24 @@ export const SEBASTIAN_AGENT_INSTRUCTIONS = [
 
 export type AgentPromptInput = {
   profileInstructions: string;
+  materialSetInstructions: string;
   userInput: string;
 };
 
 const section = (title: string, body: string): string => `## ${title}\n${body.trim()}`;
 
-export const composeAgentPrompt = ({ profileInstructions, userInput }: AgentPromptInput): string => {
+export const composeAgentPrompt = ({
+  profileInstructions,
+  materialSetInstructions,
+  userInput
+}: AgentPromptInput): string => {
   const sections = [section("Sebastian fixed instructions", SEBASTIAN_AGENT_INSTRUCTIONS)];
   const trimmedProfile = profileInstructions.trim();
+  const trimmedMaterialSetInstructions = materialSetInstructions.trim();
+
+  if (trimmedMaterialSetInstructions.length > 0) {
+    sections.push(section("教材セット指示", trimmedMaterialSetInstructions));
+  }
 
   if (trimmedProfile.length > 0) {
     sections.push(section("Butler / Agent profile", trimmedProfile));

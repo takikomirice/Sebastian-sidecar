@@ -2,8 +2,9 @@ import {
   createTauriDocumentFileSystemAdapter,
   type DocumentFileSystemAdapter
 } from "../../adapters/document/documentFileSystemAdapter";
+import type { AssetForStorage, SebastianSqliteDatabase, SqliteAssetFolder } from "../storage/sqliteDatabase";
 import { getDocumentSearchResults } from "./documentSearch";
-import type { DocumentAsset, DocumentFolder } from "./documentTypes";
+import { normalizeDocumentExtension, type DocumentAsset, type DocumentFolder } from "./documentTypes";
 
 const STORAGE_KEY = "sebastian.documentFolders.v0";
 
@@ -23,6 +24,7 @@ export type DocumentRepository = {
   addFolder: (folderPath: string) => Promise<DocumentFolder>;
   selectAndAddFolder: () => Promise<DocumentFolder | null>;
   listDocuments: () => Promise<DocumentAsset[]>;
+  reloadDocuments: (folderPaths?: string[]) => Promise<DocumentAsset[]>;
   search: (query: string) => Promise<DocumentAsset[]>;
   openDocument: (filePath: string) => Promise<void>;
 };
@@ -47,6 +49,12 @@ const parseFolders = (raw: string | null): DocumentFolder[] => {
   }
 };
 
+const fromSqliteAssetFolder = (folder: SqliteAssetFolder): DocumentFolder => ({
+  id: folder.path,
+  path: folder.path,
+  addedAt: folder.addedAt
+});
+
 const sortDocuments = (documents: DocumentAsset[]): DocumentAsset[] =>
   [...documents].sort((left, right) => {
     const modifiedAtComparison = right.modifiedAt.localeCompare(left.modifiedAt);
@@ -57,6 +65,34 @@ const sortDocuments = (documents: DocumentAsset[]): DocumentAsset[] =>
 
     return left.fileName.localeCompare(right.fileName, "ja-JP");
   });
+
+const toDocumentAsset = (asset: AssetForStorage): DocumentAsset => ({
+  ...asset,
+  extension: normalizeDocumentExtension(asset.extension),
+  kind: "document"
+});
+
+const normalizePathForComparison = (path: string): string =>
+  path.replace(/\//g, "\\").replace(/\\+$/, "").toLocaleLowerCase("ja-JP");
+
+const isPathInsideFolder = (filePath: string, folderPath: string): boolean => {
+  const normalizedFilePath = normalizePathForComparison(filePath);
+  const normalizedFolderPath = normalizePathForComparison(folderPath);
+
+  return normalizedFilePath === normalizedFolderPath || normalizedFilePath.startsWith(`${normalizedFolderPath}\\`);
+};
+
+const replaceAssetsForFolders = (
+  existingAssets: AssetForStorage[],
+  folderPaths: string[],
+  scannedAssets: DocumentAsset[]
+): DocumentAsset[] =>
+  sortDocuments([
+    ...existingAssets
+      .filter((asset) => !folderPaths.some((folderPath) => isPathInsideFolder(asset.filePath, folderPath)))
+      .map(toDocumentAsset),
+    ...scannedAssets
+  ]);
 
 export const createLocalStorageDocumentRepository = (
   storage: Storage = window.localStorage,
@@ -86,14 +122,14 @@ export const createLocalStorageDocumentRepository = (
     return folder;
   };
 
-  const listDocuments = async (): Promise<DocumentAsset[]> => {
-    const folders = readFolders();
+  const listDocuments = async (folderPaths?: string[]): Promise<DocumentAsset[]> => {
+    const pathsToScan = folderPaths ?? readFolders().map((folder) => folder.path);
     const documentsByFolder = await Promise.all(
-      folders.map(async (folder) => {
+      pathsToScan.map(async (folderPath) => {
         try {
-          return await adapter.scanDocumentFolder(folder.path);
+          return await adapter.scanDocumentFolder(folderPath);
         } catch (error) {
-          console.warn("Failed to scan document folder. Skipping it.", folder.path, error);
+          console.warn("Failed to scan document folder. Skipping it.", folderPath, error);
           return [];
         }
       })
@@ -117,6 +153,100 @@ export const createLocalStorageDocumentRepository = (
       return addFolder(folderPath);
     },
     listDocuments,
+    reloadDocuments: listDocuments,
+    async search(query) {
+      return getDocumentSearchResults(await listDocuments(), query);
+    },
+    openDocument(filePath) {
+      return adapter.openDocumentFile(filePath);
+    }
+  };
+};
+
+export const createSqliteDocumentRepository = (
+  database: SebastianSqliteDatabase,
+  adapter: DocumentFileSystemAdapter = createTauriDocumentFileSystemAdapter(),
+  now: () => string = () => new Date().toISOString()
+): DocumentRepository => {
+  const listFolders = async (): Promise<DocumentFolder[]> =>
+    (await database.listAssetFolders("document")).map(fromSqliteAssetFolder);
+
+  const listDocuments = async (): Promise<DocumentAsset[]> =>
+    sortDocuments((await database.listAssets("document")).map(toDocumentAsset));
+
+  const scanDocumentFolderSafely = async (folderPath: string): Promise<DocumentAsset[]> => {
+    try {
+      return await adapter.scanDocumentFolder(folderPath);
+    } catch (error) {
+      console.warn("Failed to scan document folder. Skipping it.", folderPath, error);
+      return [];
+    }
+  };
+
+  const scanAndReplaceFolderAssets = async (folderPath: string): Promise<DocumentAsset[]> => {
+    const [existingAssets, scannedAssets] = await Promise.all([
+      database.listAssets("document"),
+      scanDocumentFolderSafely(folderPath)
+    ]);
+    const nextAssets = replaceAssetsForFolders(existingAssets, [folderPath], scannedAssets);
+    await database.replaceAssets("document", nextAssets);
+    return nextAssets;
+  };
+
+  const reloadDocuments = async (folderPaths?: string[]): Promise<DocumentAsset[]> => {
+    const pathsToScan = folderPaths ?? (await listFolders()).map((folder) => folder.path);
+    const documentsByFolder = await Promise.all(pathsToScan.map((folderPath) => scanDocumentFolderSafely(folderPath)));
+    const documents = sortDocuments(documentsByFolder.flat());
+
+    if (folderPaths) {
+      const existingAssets = await database.listAssets("document");
+      const nextAssets = replaceAssetsForFolders(existingAssets, pathsToScan, documents);
+      await database.replaceAssets("document", nextAssets);
+      return nextAssets;
+    }
+
+    await database.replaceAssets("document", documents);
+    return documents;
+  };
+
+  const addFolder = async (folderPath: string): Promise<DocumentFolder> => {
+    const folders = await listFolders();
+    const existingFolder = folders.find((folder) => folder.path === folderPath);
+
+    if (existingFolder) {
+      return existingFolder;
+    }
+
+    const savedAt = now();
+    await database.upsertAssetFolder({
+      kind: "document",
+      path: folderPath,
+      addedAt: savedAt,
+      updatedAt: savedAt
+    });
+    await scanAndReplaceFolderAssets(folderPath);
+
+    return {
+      id: folderPath,
+      path: folderPath,
+      addedAt: savedAt
+    };
+  };
+
+  return {
+    listFolders,
+    addFolder,
+    async selectAndAddFolder() {
+      const folderPath = await adapter.selectDocumentFolder();
+
+      if (!folderPath) {
+        return null;
+      }
+
+      return addFolder(folderPath);
+    },
+    listDocuments,
+    reloadDocuments,
     async search(query) {
       return getDocumentSearchResults(await listDocuments(), query);
     },

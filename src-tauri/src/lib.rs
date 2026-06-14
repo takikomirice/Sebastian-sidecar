@@ -1,6 +1,6 @@
 use arboard::{Clipboard, ImageData};
 use image::ImageReader;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 #[cfg(target_os = "windows")]
 use std::os::windows::process::CommandExt;
 use std::{
@@ -10,9 +10,12 @@ use std::{
     process::Command,
     time::UNIX_EPOCH,
 };
-use tauri::{Manager, PhysicalPosition};
+use tauri::{Manager, PhysicalPosition, State};
 
 mod codex_app_server;
+mod sqlite_repository;
+
+use sqlite_repository::{AssetKind, AssetRecord, MaterialSetRecord, PartRecord, SqliteRepository};
 
 #[cfg(target_os = "windows")]
 const CREATE_NO_WINDOW: u32 = 0x08000000;
@@ -27,6 +30,7 @@ struct ImageAsset {
     parent_folder_name: String,
     extension: String,
     modified_at: Option<u128>,
+    size: Option<u64>,
     kind: &'static str,
 }
 
@@ -40,7 +44,96 @@ struct DocumentAsset {
     parent_folder_name: String,
     extension: String,
     modified_at: Option<u128>,
+    size: Option<u64>,
     kind: &'static str,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PartDto {
+    id: String,
+    title: String,
+    category: String,
+    tags: Vec<String>,
+    body: String,
+    created_at: String,
+    updated_at: String,
+    last_used_at: Option<String>,
+    use_count: Option<i64>,
+    is_favorite: Option<bool>,
+}
+
+impl TryFrom<PartDto> for PartRecord {
+    type Error = String;
+
+    fn try_from(value: PartDto) -> Result<Self, Self::Error> {
+        let tags_json = serde_json::to_string(&value.tags)
+            .map_err(|error| format!("パーツのタグを保存用JSONへ変換できませんでした: {error}"))?;
+
+        Ok(Self {
+            id: value.id,
+            title: value.title,
+            category: value.category,
+            tags_json,
+            body: value.body,
+            created_at: value.created_at,
+            updated_at: value.updated_at,
+            last_used_at: value.last_used_at,
+            use_count: value.use_count.unwrap_or(0),
+            is_favorite: value.is_favorite.unwrap_or(false),
+        })
+    }
+}
+
+impl From<PartRecord> for PartDto {
+    fn from(value: PartRecord) -> Self {
+        let tags = serde_json::from_str::<Vec<String>>(&value.tags_json).unwrap_or_else(|error| {
+            eprintln!("Stored part tags are invalid JSON: {error}");
+            Vec::new()
+        });
+
+        Self {
+            id: value.id,
+            title: value.title,
+            category: value.category,
+            tags,
+            body: value.body,
+            created_at: value.created_at,
+            updated_at: value.updated_at,
+            last_used_at: value.last_used_at,
+            use_count: Some(value.use_count),
+            is_favorite: Some(value.is_favorite),
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AssetInput {
+    id: String,
+    file_path: String,
+    file_name: String,
+    parent_path: String,
+    parent_folder_name: String,
+    extension: String,
+    modified_at: Option<String>,
+    size: Option<i64>,
+}
+
+impl AssetInput {
+    fn into_record(self, indexed_at: &str) -> AssetRecord {
+        AssetRecord {
+            id: self.id,
+            file_path: self.file_path,
+            file_name: self.file_name,
+            parent_path: self.parent_path,
+            parent_folder_name: self.parent_folder_name,
+            extension: self.extension,
+            modified_at: self.modified_at,
+            size: self.size,
+            indexed_at: indexed_at.to_string(),
+        }
+    }
 }
 
 const IMAGE_EXTENSIONS: [&str; 6] = ["jpg", "jpeg", "png", "webp", "gif", "bmp"];
@@ -182,6 +275,156 @@ async fn codex_agent_diagnostics() -> String {
         })
 }
 
+#[tauri::command]
+fn sqlite_get_app_meta(
+    repository: State<'_, SqliteRepository>,
+    key: String,
+) -> Result<Option<String>, String> {
+    repository.get_app_meta(&key)
+}
+
+#[tauri::command]
+fn sqlite_set_app_meta(
+    repository: State<'_, SqliteRepository>,
+    key: String,
+    value: String,
+) -> Result<(), String> {
+    repository.set_app_meta(&key, &value)
+}
+
+#[tauri::command]
+fn sqlite_get_setting(
+    repository: State<'_, SqliteRepository>,
+    key: String,
+) -> Result<Option<String>, String> {
+    repository.get_setting(&key)
+}
+
+#[tauri::command]
+fn sqlite_set_setting(
+    repository: State<'_, SqliteRepository>,
+    key: String,
+    value: String,
+) -> Result<(), String> {
+    repository.set_setting(&key, &value)
+}
+
+#[tauri::command]
+fn sqlite_list_asset_folders(
+    repository: State<'_, SqliteRepository>,
+    kind: AssetKind,
+) -> Result<Vec<sqlite_repository::AssetFolderRecord>, String> {
+    repository.list_asset_folders(kind)
+}
+
+#[tauri::command]
+fn sqlite_upsert_asset_folder(
+    repository: State<'_, SqliteRepository>,
+    kind: AssetKind,
+    path: String,
+    added_at: String,
+    updated_at: String,
+) -> Result<(), String> {
+    repository.upsert_asset_folder(kind, &path, &added_at, &updated_at)
+}
+
+#[tauri::command]
+fn sqlite_replace_assets(
+    repository: State<'_, SqliteRepository>,
+    kind: AssetKind,
+    assets: Vec<AssetInput>,
+    indexed_at: String,
+) -> Result<(), String> {
+    let records = assets
+        .into_iter()
+        .map(|asset| asset.into_record(&indexed_at))
+        .collect::<Vec<_>>();
+    repository.replace_assets(kind, &records)
+}
+
+#[tauri::command]
+fn sqlite_list_assets(
+    repository: State<'_, SqliteRepository>,
+    kind: AssetKind,
+) -> Result<Vec<AssetRecord>, String> {
+    repository.list_assets(kind)
+}
+
+#[tauri::command]
+fn sqlite_list_parts(repository: State<'_, SqliteRepository>) -> Result<Vec<PartDto>, String> {
+    repository
+        .list_parts()
+        .map(|parts| parts.into_iter().map(PartDto::from).collect())
+}
+
+#[tauri::command]
+fn sqlite_save_part(repository: State<'_, SqliteRepository>, part: PartDto) -> Result<(), String> {
+    let record = PartRecord::try_from(part)?;
+    repository.save_part(&record)
+}
+
+#[tauri::command]
+fn sqlite_delete_part(repository: State<'_, SqliteRepository>, id: String) -> Result<(), String> {
+    repository.delete_part(&id)
+}
+
+#[tauri::command]
+fn sqlite_list_material_sets(
+    repository: State<'_, SqliteRepository>,
+) -> Result<Vec<MaterialSetRecord>, String> {
+    repository.list_material_sets()
+}
+
+#[tauri::command]
+fn sqlite_save_material_set(
+    repository: State<'_, SqliteRepository>,
+    material_set: MaterialSetRecord,
+) -> Result<(), String> {
+    repository.save_material_set(&material_set)
+}
+
+#[tauri::command]
+fn sqlite_delete_material_set(
+    repository: State<'_, SqliteRepository>,
+    id: String,
+) -> Result<(), String> {
+    repository.delete_material_set(&id)
+}
+
+#[tauri::command]
+fn sqlite_list_material_set_folders(
+    repository: State<'_, SqliteRepository>,
+    material_set_id: String,
+) -> Result<Vec<sqlite_repository::AssetFolderRecord>, String> {
+    repository.list_material_set_folders(&material_set_id)
+}
+
+#[tauri::command]
+fn sqlite_add_material_set_folder(
+    repository: State<'_, SqliteRepository>,
+    material_set_id: String,
+    folder_id: String,
+) -> Result<(), String> {
+    repository.add_material_set_folder(&material_set_id, &folder_id)
+}
+
+#[tauri::command]
+fn sqlite_list_material_set_part_ids(
+    repository: State<'_, SqliteRepository>,
+    material_set_id: String,
+) -> Result<Vec<String>, String> {
+    repository.list_material_set_part_ids(&material_set_id)
+}
+
+#[tauri::command]
+fn sqlite_add_material_set_part(
+    repository: State<'_, SqliteRepository>,
+    material_set_id: String,
+    part_id: String,
+) -> Result<(), String> {
+    repository.add_material_set_part(&material_set_id, &part_id)
+}
+
 fn copy_image_to_clipboard_blocking(file_path: String) -> Result<(), String> {
     let path = PathBuf::from(&file_path);
 
@@ -279,12 +522,13 @@ fn image_asset_from_path(path: &Path) -> ImageAsset {
         .and_then(|value| value.to_str())
         .unwrap_or("")
         .to_string();
-    let modified_at = path
-        .metadata()
-        .and_then(|metadata| metadata.modified())
-        .ok()
+    let metadata = path.metadata().ok();
+    let modified_at = metadata
+        .as_ref()
+        .and_then(|metadata| metadata.modified().ok())
         .and_then(|modified| modified.duration_since(UNIX_EPOCH).ok())
         .map(|duration| duration.as_millis());
+    let size = metadata.as_ref().map(|metadata| metadata.len());
     let file_path = path.to_string_lossy().to_string();
 
     ImageAsset {
@@ -299,6 +543,7 @@ fn image_asset_from_path(path: &Path) -> ImageAsset {
         parent_folder_name,
         extension,
         modified_at,
+        size,
         kind: "image",
     }
 }
@@ -315,12 +560,13 @@ fn document_asset_from_path(path: &Path) -> DocumentAsset {
         .and_then(|value| value.to_str())
         .unwrap_or("")
         .to_string();
-    let modified_at = path
-        .metadata()
-        .and_then(|metadata| metadata.modified())
-        .ok()
+    let metadata = path.metadata().ok();
+    let modified_at = metadata
+        .as_ref()
+        .and_then(|metadata| metadata.modified().ok())
         .and_then(|modified| modified.duration_since(UNIX_EPOCH).ok())
         .map(|duration| duration.as_millis());
+    let size = metadata.as_ref().map(|metadata| metadata.len());
     let file_path = path.to_string_lossy().to_string();
 
     DocumentAsset {
@@ -335,6 +581,7 @@ fn document_asset_from_path(path: &Path) -> DocumentAsset {
         parent_folder_name,
         extension,
         modified_at,
+        size,
         kind: "document",
     }
 }
@@ -505,6 +752,12 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_clipboard_manager::init())
         .setup(|app| {
+            let app_data_dir = app.path().app_data_dir().map_err(|error| {
+                format!("アプリデータディレクトリを取得できませんでした: {error}")
+            })?;
+            let sqlite_repository = SqliteRepository::new(app_data_dir.join("sebastian.sqlite"))?;
+            app.manage(sqlite_repository);
+
             if let Err(error) = position_main_window_at_right_edge(app) {
                 eprintln!("Failed to position Sebastian window: {error}");
             }
@@ -519,7 +772,25 @@ pub fn run() {
             copy_image_to_clipboard,
             open_document_file,
             codex_agent_turn,
-            codex_agent_diagnostics
+            codex_agent_diagnostics,
+            sqlite_get_app_meta,
+            sqlite_set_app_meta,
+            sqlite_get_setting,
+            sqlite_set_setting,
+            sqlite_list_asset_folders,
+            sqlite_upsert_asset_folder,
+            sqlite_replace_assets,
+            sqlite_list_assets,
+            sqlite_list_parts,
+            sqlite_save_part,
+            sqlite_delete_part,
+            sqlite_list_material_sets,
+            sqlite_save_material_set,
+            sqlite_delete_material_set,
+            sqlite_list_material_set_folders,
+            sqlite_add_material_set_folder,
+            sqlite_list_material_set_part_ids,
+            sqlite_add_material_set_part
         ])
         .run(tauri::generate_context!())
         .expect("error while running Sebastian");
@@ -665,5 +936,291 @@ mod tests {
         );
 
         assert_eq!(position, (0, 0));
+    }
+}
+
+#[cfg(test)]
+mod sqlite_repository_tests {
+    use super::sqlite_repository::{AssetKind, AssetRecord, PartRecord, SqliteRepository};
+    use std::{
+        fs,
+        path::PathBuf,
+        time::{SystemTime, UNIX_EPOCH},
+    };
+
+    fn test_database_path(name: &str) -> PathBuf {
+        let suffix = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("system time should be after UNIX epoch")
+            .as_nanos();
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("target")
+            .join(format!("sebastian-{name}-{suffix}.sqlite"))
+    }
+
+    fn open_repository(name: &str) -> (SqliteRepository, PathBuf) {
+        let path = test_database_path(name);
+        let repository = SqliteRepository::new(path.clone()).expect("repository should initialize");
+        (repository, path)
+    }
+
+    fn sample_asset(file_path: &str) -> AssetRecord {
+        AssetRecord {
+            id: file_path.to_string(),
+            file_path: file_path.to_string(),
+            file_name: "edo-map.jpg".to_string(),
+            parent_path: "C:\\Materials\\Maps".to_string(),
+            parent_folder_name: "Maps".to_string(),
+            extension: ".jpg".to_string(),
+            modified_at: Some("2026-06-10T00:00:00.000Z".to_string()),
+            size: Some(128),
+            indexed_at: "2026-06-14T00:00:00.000Z".to_string(),
+        }
+    }
+
+    fn sample_part(id: &str) -> PartRecord {
+        PartRecord {
+            id: id.to_string(),
+            title: "導入の問い".to_string(),
+            category: "問い".to_string(),
+            tags_json: "[\"世界史\",\"導入\"]".to_string(),
+            body: "この時代の人々は何を大切にしていたのだろうか。".to_string(),
+            created_at: "2026-06-11T00:00:00.000Z".to_string(),
+            updated_at: "2026-06-11T00:00:00.000Z".to_string(),
+            last_used_at: None,
+            use_count: 0,
+            is_favorite: false,
+        }
+    }
+
+    #[test]
+    fn sqlite_repository_initializes_schema_and_app_meta() {
+        let (repository, path) = open_repository("init");
+
+        assert!(path.exists());
+        repository
+            .set_app_meta("schema_test", "ok")
+            .expect("app meta should save");
+        assert_eq!(
+            repository
+                .get_app_meta("schema_test")
+                .expect("app meta should load"),
+            Some("ok".to_string())
+        );
+
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn sqlite_repository_upserts_asset_folders_by_kind_and_path() {
+        let (repository, path) = open_repository("folders");
+
+        repository
+            .upsert_asset_folder(
+                AssetKind::Image,
+                "C:\\Materials",
+                "2026-06-12T00:00:00.000Z",
+                "2026-06-13T00:00:00.000Z",
+            )
+            .expect("image folder should save");
+        repository
+            .upsert_asset_folder(
+                AssetKind::Image,
+                "C:\\Materials",
+                "2026-06-12T00:00:00.000Z",
+                "2026-06-14T00:00:00.000Z",
+            )
+            .expect("image folder should update");
+        repository
+            .upsert_asset_folder(
+                AssetKind::Document,
+                "C:\\Materials",
+                "2026-06-12T00:00:00.000Z",
+                "2026-06-14T00:00:00.000Z",
+            )
+            .expect("document folder should save separately");
+
+        let image_folders = repository
+            .list_asset_folders(AssetKind::Image)
+            .expect("image folders should load");
+        let document_folders = repository
+            .list_asset_folders(AssetKind::Document)
+            .expect("document folders should load");
+
+        assert_eq!(image_folders.len(), 1);
+        assert_eq!(image_folders[0].path, "C:\\Materials");
+        assert_eq!(image_folders[0].updated_at, "2026-06-14T00:00:00.000Z");
+        assert_eq!(document_folders.len(), 1);
+
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn sqlite_repository_replaces_assets_for_one_kind() {
+        let (repository, path) = open_repository("assets");
+
+        repository
+            .replace_assets(
+                AssetKind::Image,
+                &[sample_asset("C:\\Materials\\Maps\\edo-map.jpg")],
+            )
+            .expect("image assets should save");
+        repository
+            .replace_assets(
+                AssetKind::Document,
+                &[AssetRecord {
+                    id: "C:\\Materials\\Docs\\lesson.pdf".to_string(),
+                    file_path: "C:\\Materials\\Docs\\lesson.pdf".to_string(),
+                    file_name: "lesson.pdf".to_string(),
+                    parent_path: "C:\\Materials\\Docs".to_string(),
+                    parent_folder_name: "Docs".to_string(),
+                    extension: ".pdf".to_string(),
+                    modified_at: Some("2026-06-12T00:00:00.000Z".to_string()),
+                    size: Some(256),
+                    indexed_at: "2026-06-14T00:00:00.000Z".to_string(),
+                }],
+            )
+            .expect("document assets should save");
+        repository
+            .replace_assets(
+                AssetKind::Image,
+                &[sample_asset("C:\\Materials\\Maps\\new-map.jpg")],
+            )
+            .expect("image assets should replace");
+
+        let image_assets = repository
+            .list_assets(AssetKind::Image)
+            .expect("image assets should load");
+        let document_assets = repository
+            .list_assets(AssetKind::Document)
+            .expect("document assets should load");
+
+        assert_eq!(image_assets.len(), 1);
+        assert_eq!(
+            image_assets[0].file_path,
+            "C:\\Materials\\Maps\\new-map.jpg"
+        );
+        assert_eq!(document_assets.len(), 1);
+        assert_eq!(
+            document_assets[0].file_path,
+            "C:\\Materials\\Docs\\lesson.pdf"
+        );
+
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn sqlite_repository_saves_lists_and_deletes_parts() {
+        let (repository, path) = open_repository("parts");
+
+        repository
+            .save_part(&sample_part("part-1"))
+            .expect("part should save");
+        repository
+            .save_part(&PartRecord {
+                title: "更新した問い".to_string(),
+                updated_at: "2026-06-12T00:00:00.000Z".to_string(),
+                is_favorite: true,
+                use_count: 2,
+                last_used_at: Some("2026-06-13T00:00:00.000Z".to_string()),
+                ..sample_part("part-1")
+            })
+            .expect("part should update");
+
+        let parts = repository.list_parts().expect("parts should load");
+        assert_eq!(parts.len(), 1);
+        assert_eq!(parts[0].title, "更新した問い");
+        assert!(parts[0].is_favorite);
+        assert_eq!(parts[0].use_count, 2);
+
+        repository
+            .delete_part("part-1")
+            .expect("part should delete");
+        assert!(repository
+            .list_parts()
+            .expect("parts should load after delete")
+            .is_empty());
+
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn sqlite_repository_saves_material_sets_and_links_assets() {
+        let (repository, path) = open_repository("material-sets");
+
+        repository
+            .save_material_set(&super::sqlite_repository::MaterialSetRecord {
+                id: "set-1".to_string(),
+                name: "生物基礎".to_string(),
+                description: "高校1年向け".to_string(),
+                agent_instructions: "用語は生物基礎範囲に抑える。".to_string(),
+                created_at: "2026-06-14T00:00:00.000Z".to_string(),
+                updated_at: "2026-06-14T00:00:00.000Z".to_string(),
+                last_used_at: Some("2026-06-14T00:00:00.000Z".to_string()),
+            })
+            .expect("material set should save");
+        repository
+            .upsert_asset_folder(
+                AssetKind::Image,
+                "C:\\Materials\\Biology",
+                "2026-06-14T00:00:00.000Z",
+                "2026-06-14T00:00:00.000Z",
+            )
+            .expect("image folder should save");
+        repository
+            .upsert_asset_folder(
+                AssetKind::Document,
+                "C:\\Materials\\Tests",
+                "2026-06-14T00:00:00.000Z",
+                "2026-06-14T00:00:00.000Z",
+            )
+            .expect("document folder should save");
+        repository
+            .add_material_set_folder("set-1", "image:C:\\Materials\\Biology")
+            .expect("image folder should link");
+        repository
+            .add_material_set_folder("set-1", "document:C:\\Materials\\Tests")
+            .expect("document folder should link");
+        repository
+            .save_part(&sample_part("part-1"))
+            .expect("part should save");
+        repository
+            .add_material_set_part("set-1", "part-1")
+            .expect("part should link");
+
+        let material_sets = repository
+            .list_material_sets()
+            .expect("material sets should load");
+        let folders = repository
+            .list_material_set_folders("set-1")
+            .expect("linked folders should load");
+        let part_ids = repository
+            .list_material_set_part_ids("set-1")
+            .expect("linked part ids should load");
+
+        assert_eq!(material_sets.len(), 1);
+        assert_eq!(material_sets[0].name, "生物基礎");
+        assert_eq!(folders.len(), 2);
+        assert!(folders
+            .iter()
+            .any(|folder| folder.path == "C:\\Materials\\Biology"));
+        assert!(folders
+            .iter()
+            .any(|folder| folder.path == "C:\\Materials\\Tests"));
+        assert_eq!(part_ids, vec!["part-1".to_string()]);
+
+        repository
+            .delete_material_set("set-1")
+            .expect("material set should delete");
+        assert!(repository
+            .list_material_sets()
+            .expect("material sets should load after delete")
+            .is_empty());
+        assert!(repository
+            .list_material_set_part_ids("set-1")
+            .expect("part links should be deleted")
+            .is_empty());
+
+        let _ = fs::remove_file(path);
     }
 }
