@@ -100,6 +100,71 @@ textarea {
   padding-top: 4px;
 }
 
+.materialSetBar {
+  align-items: center;
+  display: grid;
+  gap: 4px;
+  grid-template-columns: minmax(0, 1fr) auto;
+  margin-bottom: 4px;
+}
+
+.materialSetSelectLabel {
+  align-items: center;
+  color: #4d5b66;
+  display: grid;
+  font-size: 0.68rem;
+  gap: 4px;
+  grid-template-columns: auto minmax(0, 1fr);
+  min-width: 0;
+}
+
+.materialSetSelect {
+  font-size: 0.72rem;
+  min-height: 28px;
+  padding: 3px 20px 3px 6px;
+}
+
+.materialSetActions {
+  display: flex;
+  flex: 0 0 auto;
+  gap: 4px;
+}
+
+.materialSetActions .button {
+  justify-content: center;
+  min-width: 30px;
+  padding-left: 5px;
+  padding-right: 5px;
+}
+
+.materialSetActions .button span {
+  clip: rect(0 0 0 0);
+  clip-path: inset(50%);
+  height: 1px;
+  overflow: hidden;
+  position: absolute;
+  white-space: nowrap;
+  width: 1px;
+}
+
+.materialSetEditor {
+  background: #ffffff;
+  border: 1px solid #d5dde4;
+  border-radius: 4px;
+  display: grid;
+  gap: 5px;
+  grid-template-columns: 1fr 1fr;
+  margin-bottom: 4px;
+  padding: 6px;
+}
+
+.materialSetEditor label {
+  color: #3a454f;
+  display: grid;
+  font-size: 0.7rem;
+  gap: 3px;
+}
+
 .searchRow {
   align-items: stretch;
   display: grid;

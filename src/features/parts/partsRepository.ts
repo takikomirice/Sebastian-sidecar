@@ -1,4 +1,5 @@
 import type { Part } from "../../types/part";
+import type { SebastianSqliteDatabase } from "../storage/sqliteDatabase";
 import { matchesPartQuery } from "./partSearch";
 
 const STORAGE_KEY = "sebastian.parts.v0";
@@ -77,6 +78,28 @@ export const createLocalStoragePartsRepository = (
     },
     async delete(id) {
       write(read().filter((part) => part.id !== id));
+    }
+  };
+};
+
+const sortStoredParts = (parts: Part[]): Part[] =>
+  [...parts].sort((left, right) => right.updatedAt.localeCompare(left.updatedAt));
+
+export const createSqlitePartsRepository = (database: SebastianSqliteDatabase): PartsRepository => {
+  const read = async (): Promise<Part[]> => sortStoredParts(await database.listParts());
+
+  return {
+    list() {
+      return read();
+    },
+    async search(query) {
+      return (await read()).filter((part) => matchesPartQuery(part, query));
+    },
+    save(part) {
+      return database.savePart(part);
+    },
+    delete(id) {
+      return database.deletePart(id);
     }
   };
 };
