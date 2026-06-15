@@ -5,7 +5,10 @@ use serde::{Deserialize, Serialize};
 use std::os::windows::process::CommandExt;
 use std::{
     borrow::Cow,
+    collections::hash_map::DefaultHasher,
     fs,
+    hash::{Hash, Hasher},
+    io::Read,
     path::{Path, PathBuf},
     process::Command,
     time::UNIX_EPOCH,
@@ -13,9 +16,12 @@ use std::{
 use tauri::{Manager, PhysicalPosition, State};
 
 mod codex_app_server;
+mod document_text;
 mod sqlite_repository;
 
-use sqlite_repository::{AssetKind, AssetRecord, MaterialSetRecord, PartRecord, SqliteRepository};
+use sqlite_repository::{
+    AssetKind, AssetRecord, DocumentTextRecord, MaterialSetRecord, PartRecord, SqliteRepository,
+};
 
 #[cfg(target_os = "windows")]
 const CREATE_NO_WINDOW: u32 = 0x08000000;
@@ -46,6 +52,15 @@ struct DocumentAsset {
     modified_at: Option<u128>,
     size: Option<u64>,
     kind: &'static str,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DocxImageAsset {
+    id: String,
+    file_name: String,
+    media_path: String,
+    preview_file_path: String,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -246,6 +261,22 @@ async fn copy_image_to_clipboard(file_path: String) -> Result<(), String> {
 }
 
 #[tauri::command]
+async fn list_docx_images(file_path: String) -> Result<Vec<DocxImageAsset>, String> {
+    tauri::async_runtime::spawn_blocking(move || list_docx_images_blocking(file_path))
+        .await
+        .map_err(|error| format!("docx内画像一覧処理が中断されました: {error}"))?
+}
+
+#[tauri::command]
+async fn copy_docx_image_to_clipboard(file_path: String, media_path: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        copy_docx_image_to_clipboard_blocking(file_path, media_path)
+    })
+    .await
+    .map_err(|error| format!("docx内画像コピー処理が中断されました: {error}"))?
+}
+
+#[tauri::command]
 async fn open_document_file(file_path: String) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || open_document_file_blocking(file_path))
         .await
@@ -339,7 +370,9 @@ fn sqlite_replace_assets(
         .into_iter()
         .map(|asset| asset.into_record(&indexed_at))
         .collect::<Vec<_>>();
-    repository.replace_assets(kind, &records)
+    repository.replace_assets(kind, &records)?;
+
+    Ok(())
 }
 
 #[tauri::command]
@@ -348,6 +381,58 @@ fn sqlite_list_assets(
     kind: AssetKind,
 ) -> Result<Vec<AssetRecord>, String> {
     repository.list_assets(kind)
+}
+
+#[tauri::command]
+fn sqlite_get_document_text(
+    repository: State<'_, SqliteRepository>,
+    file_path: String,
+) -> Result<Option<DocumentTextRecord>, String> {
+    repository.get_document_text(&file_path)
+}
+
+#[tauri::command]
+fn sqlite_list_document_texts(
+    repository: State<'_, SqliteRepository>,
+) -> Result<Vec<DocumentTextRecord>, String> {
+    repository.list_document_texts()
+}
+
+#[tauri::command]
+fn sqlite_refresh_document_texts(
+    repository: State<'_, SqliteRepository>,
+    assets: Vec<AssetInput>,
+    extracted_at: String,
+) -> Result<Vec<DocumentTextRecord>, String> {
+    let records = assets
+        .into_iter()
+        .map(|asset| asset.into_record(&extracted_at))
+        .collect::<Vec<_>>();
+    repository.refresh_document_texts_all(&records, &extracted_at)
+}
+
+#[tauri::command]
+fn sqlite_refresh_document_texts_for_folders(
+    repository: State<'_, SqliteRepository>,
+    folder_paths: Vec<String>,
+    assets: Vec<AssetInput>,
+    extracted_at: String,
+) -> Result<Vec<DocumentTextRecord>, String> {
+    let records = assets
+        .into_iter()
+        .map(|asset| asset.into_record(&extracted_at))
+        .collect::<Vec<_>>();
+    repository.refresh_document_texts_for_folders(&folder_paths, &records, &extracted_at)
+}
+
+#[tauri::command]
+fn sqlite_extract_document_text(
+    repository: State<'_, SqliteRepository>,
+    asset: AssetInput,
+    extracted_at: String,
+) -> Result<DocumentTextRecord, String> {
+    let record = asset.into_record(&extracted_at);
+    repository.extract_document_text(&record, &extracted_at)
 }
 
 #[tauri::command]
@@ -437,6 +522,44 @@ fn copy_image_to_clipboard_blocking(file_path: String) -> Result<(), String> {
     }
 
     let clipboard_image = image_data_from_path(&path)?;
+    let mut clipboard =
+        Clipboard::new().map_err(|error| format!("クリップボードを開けませんでした: {error}"))?;
+    clipboard
+        .set_image(clipboard_image)
+        .map_err(|error| format!("画像をクリップボードへコピーできませんでした: {error}"))?;
+
+    Ok(())
+}
+
+fn list_docx_images_blocking(file_path: String) -> Result<Vec<DocxImageAsset>, String> {
+    let path = PathBuf::from(&file_path);
+
+    if !path.is_file() {
+        return Err("docxファイルが見つかりません。".to_string());
+    }
+
+    if !is_docx_file(&path) {
+        return Err("対応していない文書形式です。".to_string());
+    }
+
+    extract_docx_images_for_preview(&path)
+}
+
+fn copy_docx_image_to_clipboard_blocking(
+    file_path: String,
+    media_path: String,
+) -> Result<(), String> {
+    let path = PathBuf::from(&file_path);
+
+    if !path.is_file() {
+        return Err("docxファイルが見つかりません。".to_string());
+    }
+
+    if !is_docx_file(&path) {
+        return Err("対応していない文書形式です。".to_string());
+    }
+
+    let clipboard_image = image_data_from_docx_media(&path, &media_path)?;
     let mut clipboard =
         Clipboard::new().map_err(|error| format!("クリップボードを開けませんでした: {error}"))?;
     clipboard
@@ -598,6 +721,142 @@ fn is_document_file(path: &Path) -> bool {
         .and_then(|value| value.to_str())
         .map(|extension| DOCUMENT_EXTENSIONS.contains(&extension.to_lowercase().as_str()))
         .unwrap_or(false)
+}
+
+fn is_docx_file(path: &Path) -> bool {
+    path.extension()
+        .and_then(|value| value.to_str())
+        .map(|extension| extension.eq_ignore_ascii_case("docx"))
+        .unwrap_or(false)
+}
+
+fn normalize_docx_media_path(value: &str) -> String {
+    value.replace('\\', "/")
+}
+
+fn is_supported_docx_media_path(value: &str) -> bool {
+    let normalized = normalize_docx_media_path(value);
+
+    if !normalized.starts_with("word/media/") || normalized.contains("../") {
+        return false;
+    }
+
+    normalized
+        .rsplit_once('.')
+        .map(|(_, extension)| IMAGE_EXTENSIONS.contains(&extension.to_lowercase().as_str()))
+        .unwrap_or(false)
+}
+
+fn docx_image_cache_dir(path: &Path) -> PathBuf {
+    let mut hasher = DefaultHasher::new();
+    path.to_string_lossy().hash(&mut hasher);
+
+    if let Ok(metadata) = path.metadata() {
+        metadata.len().hash(&mut hasher);
+
+        if let Ok(modified) = metadata.modified() {
+            if let Ok(duration) = modified.duration_since(UNIX_EPOCH) {
+                duration.as_millis().hash(&mut hasher);
+            }
+        }
+    }
+
+    std::env::temp_dir()
+        .join("sebastian-docx-media")
+        .join(format!("{:016x}", hasher.finish()))
+}
+
+fn docx_media_file_name(media_path: &str) -> String {
+    let normalized_media_path = normalize_docx_media_path(media_path);
+    let raw_file_name = normalized_media_path
+        .rsplit('/')
+        .next()
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or("image");
+    let sanitized = raw_file_name
+        .chars()
+        .map(|character| match character {
+            '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*' => '_',
+            _ => character,
+        })
+        .collect::<String>();
+
+    sanitized
+}
+
+fn extract_docx_images_for_preview(path: &Path) -> Result<Vec<DocxImageAsset>, String> {
+    let file =
+        fs::File::open(path).map_err(|error| format!("docxファイルを開けませんでした: {error}"))?;
+    let mut archive = zip::ZipArchive::new(file)
+        .map_err(|error| format!("docx zipを読み込めませんでした: {error}"))?;
+    let cache_dir = docx_image_cache_dir(path);
+
+    if cache_dir.exists() {
+        fs::remove_dir_all(&cache_dir)
+            .map_err(|error| format!("docx画像一時ディレクトリを整理できませんでした: {error}"))?;
+    }
+
+    fs::create_dir_all(&cache_dir)
+        .map_err(|error| format!("docx画像一時ディレクトリを作成できませんでした: {error}"))?;
+
+    let mut images = Vec::new();
+
+    for index in 0..archive.len() {
+        let mut entry = archive
+            .by_index(index)
+            .map_err(|error| format!("docx内ファイルを読み込めませんでした: {error}"))?;
+        let media_path = normalize_docx_media_path(entry.name());
+
+        if entry.is_dir() || !is_supported_docx_media_path(&media_path) {
+            continue;
+        }
+
+        let file_name = docx_media_file_name(&media_path);
+        let preview_path = cache_dir.join(format!("{:03}-{file_name}", images.len() + 1));
+        let mut preview_file = fs::File::create(&preview_path)
+            .map_err(|error| format!("docx画像一時ファイルを作成できませんでした: {error}"))?;
+        std::io::copy(&mut entry, &mut preview_file)
+            .map_err(|error| format!("docx画像を一時ファイルへ展開できませんでした: {error}"))?;
+
+        images.push(DocxImageAsset {
+            id: media_path.clone(),
+            file_name,
+            media_path,
+            preview_file_path: preview_path.to_string_lossy().to_string(),
+        });
+    }
+
+    Ok(images)
+}
+
+fn image_data_from_docx_media(path: &Path, media_path: &str) -> Result<ImageData<'static>, String> {
+    let normalized_media_path = normalize_docx_media_path(media_path);
+
+    if !is_supported_docx_media_path(&normalized_media_path) {
+        return Err("対応していないdocx内画像形式です。".to_string());
+    }
+
+    let file =
+        fs::File::open(path).map_err(|error| format!("docxファイルを開けませんでした: {error}"))?;
+    let mut archive = zip::ZipArchive::new(file)
+        .map_err(|error| format!("docx zipを読み込めませんでした: {error}"))?;
+    let mut entry = archive
+        .by_name(&normalized_media_path)
+        .map_err(|error| format!("docx内画像を読み込めませんでした: {error}"))?;
+    let mut bytes = Vec::new();
+    entry
+        .read_to_end(&mut bytes)
+        .map_err(|error| format!("docx内画像データを読み込めませんでした: {error}"))?;
+    let image = image::load_from_memory(&bytes)
+        .map_err(|error| format!("docx内画像をデコードできませんでした: {error}"))?
+        .to_rgba8();
+    let (width, height) = image.dimensions();
+
+    Ok(ImageData {
+        width: width as usize,
+        height: height as usize,
+        bytes: Cow::Owned(image.into_raw()),
+    })
 }
 
 fn image_data_from_path(path: &Path) -> Result<ImageData<'static>, String> {
@@ -770,6 +1029,8 @@ pub fn run() {
             scan_image_folder,
             scan_document_folder,
             copy_image_to_clipboard,
+            list_docx_images,
+            copy_docx_image_to_clipboard,
             open_document_file,
             codex_agent_turn,
             codex_agent_diagnostics,
@@ -781,6 +1042,11 @@ pub fn run() {
             sqlite_upsert_asset_folder,
             sqlite_replace_assets,
             sqlite_list_assets,
+            sqlite_get_document_text,
+            sqlite_list_document_texts,
+            sqlite_refresh_document_texts,
+            sqlite_refresh_document_texts_for_folders,
+            sqlite_extract_document_text,
             sqlite_list_parts,
             sqlite_save_part,
             sqlite_delete_part,
@@ -800,7 +1066,11 @@ pub fn run() {
 mod tests {
     use super::*;
     use image::{Rgba, RgbaImage};
-    use std::time::{SystemTime, UNIX_EPOCH};
+    use std::{
+        io::Write,
+        time::{SystemTime, UNIX_EPOCH},
+    };
+    use zip::{write::SimpleFileOptions, ZipWriter};
 
     fn test_image_path(extension: &str) -> PathBuf {
         let suffix = SystemTime::now()
@@ -820,6 +1090,31 @@ mod tests {
         PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("target")
             .join(format!("sebastian-document-{suffix}.{extension}"))
+    }
+
+    fn test_png_bytes() -> Vec<u8> {
+        let path = test_image_path("png");
+        let image = RgbaImage::from_pixel(1, 1, Rgba([42, 64, 128, 255]));
+        image.save(&path).expect("test png should be saved");
+        let bytes = fs::read(&path).expect("test png should be read");
+        let _ = fs::remove_file(path);
+        bytes
+    }
+
+    fn write_test_docx_entries(path: &Path, entries: &[(&str, &[u8])]) {
+        let file = fs::File::create(path).expect("test docx should be created");
+        let mut archive = ZipWriter::new(file);
+
+        for (name, bytes) in entries {
+            archive
+                .start_file(*name, SimpleFileOptions::default())
+                .expect("docx entry should start");
+            archive
+                .write_all(bytes)
+                .expect("docx entry should be written");
+        }
+
+        archive.finish().expect("test docx should finish");
     }
 
     #[test]
@@ -845,6 +1140,46 @@ mod tests {
         let _ = fs::remove_file(&path);
 
         assert!(error.contains("画像ファイルを読み込めませんでした"));
+    }
+
+    #[test]
+    fn extract_docx_images_for_preview_lists_supported_word_media_images() {
+        let path = test_document_path("docx");
+        let png = test_png_bytes();
+        write_test_docx_entries(
+            &path,
+            &[
+                ("word/document.xml", b"<w:document />"),
+                ("word/media/image1.png", &png),
+                ("word/media/notes.txt", b"not an image"),
+            ],
+        );
+
+        let images = extract_docx_images_for_preview(&path).expect("docx images should extract");
+        let cache_dir = docx_image_cache_dir(&path);
+        let _ = fs::remove_file(&path);
+
+        assert_eq!(images.len(), 1);
+        assert_eq!(images[0].file_name, "image1.png");
+        assert_eq!(images[0].media_path, "word/media/image1.png");
+        assert!(Path::new(&images[0].preview_file_path).is_file());
+
+        let _ = fs::remove_dir_all(cache_dir);
+    }
+
+    #[test]
+    fn image_data_from_docx_media_reads_rgba_pixels() {
+        let path = test_document_path("docx");
+        let png = test_png_bytes();
+        write_test_docx_entries(&path, &[("word/media/image1.png", &png)]);
+
+        let data = image_data_from_docx_media(&path, "word/media/image1.png")
+            .expect("docx image should decode");
+        let _ = fs::remove_file(&path);
+
+        assert_eq!(data.width, 1);
+        assert_eq!(data.height, 1);
+        assert_eq!(data.bytes.as_ref(), &[42, 64, 128, 255]);
     }
 
     #[test]
@@ -941,12 +1276,16 @@ mod tests {
 
 #[cfg(test)]
 mod sqlite_repository_tests {
-    use super::sqlite_repository::{AssetKind, AssetRecord, PartRecord, SqliteRepository};
+    use super::sqlite_repository::{
+        AssetKind, AssetRecord, DocumentTextStatus, PartRecord, SqliteRepository,
+    };
     use std::{
         fs,
-        path::PathBuf,
+        io::Write,
+        path::{Path, PathBuf},
         time::{SystemTime, UNIX_EPOCH},
     };
+    use zip::{write::SimpleFileOptions, ZipWriter};
 
     fn test_database_path(name: &str) -> PathBuf {
         let suffix = SystemTime::now()
@@ -976,6 +1315,65 @@ mod sqlite_repository_tests {
             size: Some(128),
             indexed_at: "2026-06-14T00:00:00.000Z".to_string(),
         }
+    }
+
+    fn sample_document_asset(path: &Path) -> AssetRecord {
+        let file_path = path.to_string_lossy().to_string();
+
+        AssetRecord {
+            id: file_path.clone(),
+            file_path,
+            file_name: path
+                .file_name()
+                .and_then(|value| value.to_str())
+                .unwrap_or("lesson.docx")
+                .to_string(),
+            parent_path: path
+                .parent()
+                .unwrap_or_else(|| Path::new(""))
+                .to_string_lossy()
+                .to_string(),
+            parent_folder_name: "target".to_string(),
+            extension: path
+                .extension()
+                .and_then(|value| value.to_str())
+                .map(|value| format!(".{value}"))
+                .unwrap_or_default(),
+            modified_at: Some("2026-06-14T00:00:00.000Z".to_string()),
+            size: Some(128),
+            indexed_at: "2026-06-14T00:00:00.000Z".to_string(),
+        }
+    }
+
+    fn write_test_docx(path: &Path, paragraph: &str) {
+        let file = fs::File::create(path).expect("test docx should be created");
+        let mut archive = ZipWriter::new(file);
+        archive
+            .start_file("word/document.xml", SimpleFileOptions::default())
+            .expect("document.xml should start");
+        write!(
+            archive,
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:body>
+    <w:p><w:r><w:t>{paragraph}</w:t></w:r></w:p>
+  </w:body>
+</w:document>"#
+        )
+        .expect("document.xml should be written");
+        archive.finish().expect("test docx should finish");
+    }
+
+    fn test_document_folder(name: &str) -> PathBuf {
+        let suffix = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("system time should be after UNIX epoch")
+            .as_nanos();
+        let folder = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("target")
+            .join(format!("sebastian-{name}-{suffix}"));
+        fs::create_dir_all(&folder).expect("test document folder should be created");
+        folder
     }
 
     fn sample_part(id: &str) -> PartRecord {
@@ -1107,6 +1505,319 @@ mod sqlite_repository_tests {
         );
 
         let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn sqlite_repository_saves_docx_text_extraction_result() {
+        let (repository, database_path) = open_repository("document-text");
+        let docx_path = test_database_path("document-text-source").with_extension("docx");
+        write_test_docx(&docx_path, "SQLiteへ保存する本文");
+        let asset = sample_document_asset(&docx_path);
+
+        repository
+            .replace_assets(AssetKind::Document, &[asset.clone()])
+            .expect("document asset should save");
+        repository
+            .refresh_document_texts_all(&[asset.clone()], "2026-06-14T01:00:00.000Z")
+            .expect("document text should refresh");
+
+        let stored = repository
+            .get_document_text(&asset.file_path)
+            .expect("document text should load")
+            .expect("document text should exist");
+
+        assert_eq!(stored.asset_id, asset.id);
+        assert_eq!(stored.file_path, asset.file_path);
+        assert_eq!(stored.status, DocumentTextStatus::Ready);
+        assert_eq!(stored.extracted_text, "SQLiteへ保存する本文");
+        assert_eq!(stored.source_modified_at, asset.modified_at);
+        assert_eq!(stored.source_size, asset.size);
+
+        let _ = fs::remove_file(docx_path);
+        let _ = fs::remove_file(database_path);
+    }
+
+    #[test]
+    fn sqlite_repository_skips_docx_reextraction_when_source_metadata_is_unchanged() {
+        let (repository, database_path) = open_repository("document-text-skip");
+        let docx_path = test_database_path("document-text-skip-source").with_extension("docx");
+        write_test_docx(&docx_path, "初回の本文");
+        let asset = sample_document_asset(&docx_path);
+
+        repository
+            .replace_assets(AssetKind::Document, &[asset.clone()])
+            .expect("document asset should save");
+        repository
+            .refresh_document_texts_all(&[asset.clone()], "2026-06-14T01:00:00.000Z")
+            .expect("initial document text should refresh");
+        fs::write(&docx_path, b"broken but metadata record is unchanged")
+            .expect("docx source should be overwritten");
+
+        repository
+            .refresh_document_texts_all(&[asset.clone()], "2026-06-14T02:00:00.000Z")
+            .expect("unchanged metadata should reuse existing text");
+
+        let stored = repository
+            .get_document_text(&asset.file_path)
+            .expect("document text should load")
+            .expect("document text should exist");
+
+        assert_eq!(stored.status, DocumentTextStatus::Ready);
+        assert_eq!(stored.extracted_text, "初回の本文");
+        assert_eq!(stored.extracted_at, "2026-06-14T01:00:00.000Z");
+
+        let _ = fs::remove_file(docx_path);
+        let _ = fs::remove_file(database_path);
+    }
+
+    #[test]
+    fn sqlite_repository_refreshes_document_texts_all_for_every_current_document_asset() {
+        let (repository, database_path) = open_repository("document-text-all");
+        let folder = test_document_folder("document-text-all-source");
+        let docx_path = folder.join("lesson.docx");
+        let pdf_path = folder.join("lesson.pdf");
+        write_test_docx(&docx_path, "全体更新の本文");
+        fs::write(&pdf_path, b"%PDF-1.4").expect("test pdf should be saved");
+        let docx_asset = sample_document_asset(&docx_path);
+        let pdf_asset = sample_document_asset(&pdf_path);
+
+        repository
+            .replace_assets(
+                AssetKind::Document,
+                &[docx_asset.clone(), pdf_asset.clone()],
+            )
+            .expect("document assets should save");
+        repository
+            .refresh_document_texts_all(
+                &[docx_asset.clone(), pdf_asset.clone()],
+                "2026-06-14T01:00:00.000Z",
+            )
+            .expect("all document texts should refresh");
+
+        let texts = repository
+            .list_document_texts()
+            .expect("document texts should load");
+        let docx_text = texts
+            .iter()
+            .find(|record| record.file_path == docx_asset.file_path)
+            .expect("docx text should exist");
+        let pdf_text = texts
+            .iter()
+            .find(|record| record.file_path == pdf_asset.file_path)
+            .expect("pdf text should exist");
+
+        assert_eq!(texts.len(), 2);
+        assert_eq!(docx_text.status, DocumentTextStatus::Ready);
+        assert_eq!(docx_text.extracted_text, "全体更新の本文");
+        assert_eq!(pdf_text.status, DocumentTextStatus::Unsupported);
+
+        let _ = fs::remove_dir_all(folder);
+        let _ = fs::remove_file(database_path);
+    }
+
+    #[test]
+    fn sqlite_repository_refreshes_document_texts_for_target_folders_only() {
+        let (repository, database_path) = open_repository("document-text-partial");
+        let bio_folder = test_document_folder("document-text-bio");
+        let common_folder = test_document_folder("document-text-common");
+        let bio_path = bio_folder.join("bio.docx");
+        let common_path = common_folder.join("common.docx");
+        write_test_docx(&bio_path, "古い生物本文");
+        write_test_docx(&common_path, "共通本文");
+        let bio_asset = sample_document_asset(&bio_path);
+        let common_asset = sample_document_asset(&common_path);
+        repository
+            .replace_assets(
+                AssetKind::Document,
+                &[bio_asset.clone(), common_asset.clone()],
+            )
+            .expect("document assets should save");
+        repository
+            .refresh_document_texts_all(
+                &[bio_asset.clone(), common_asset.clone()],
+                "2026-06-14T01:00:00.000Z",
+            )
+            .expect("initial document texts should refresh");
+        write_test_docx(&bio_path, "新しい生物本文");
+        fs::write(&common_path, b"broken outside target folder")
+            .expect("outside docx should be overwritten");
+        let bio_asset_changed = AssetRecord {
+            modified_at: Some("2026-06-15T00:00:00.000Z".to_string()),
+            size: Some(256),
+            ..bio_asset.clone()
+        };
+        let common_asset_changed = AssetRecord {
+            modified_at: Some("2026-06-15T00:00:00.000Z".to_string()),
+            size: Some(256),
+            ..common_asset.clone()
+        };
+
+        repository
+            .replace_assets(
+                AssetKind::Document,
+                &[bio_asset_changed.clone(), common_asset_changed],
+            )
+            .expect("document assets should save");
+        repository
+            .refresh_document_texts_for_folders(
+                &[bio_folder.to_string_lossy().to_string()],
+                &[bio_asset_changed.clone()],
+                "2026-06-14T02:00:00.000Z",
+            )
+            .expect("target document texts should refresh");
+
+        let bio_text = repository
+            .get_document_text(&bio_asset.file_path)
+            .expect("bio text should load")
+            .expect("bio text should exist");
+        let common_text = repository
+            .get_document_text(&common_asset.file_path)
+            .expect("common text should load")
+            .expect("common text should exist");
+
+        assert_eq!(bio_text.status, DocumentTextStatus::Ready);
+        assert_eq!(bio_text.extracted_text, "新しい生物本文");
+        assert_eq!(bio_text.extracted_at, "2026-06-14T02:00:00.000Z");
+        assert_eq!(common_text.status, DocumentTextStatus::Ready);
+        assert_eq!(common_text.extracted_text, "共通本文");
+        assert_eq!(common_text.extracted_at, "2026-06-14T01:00:00.000Z");
+
+        let _ = fs::remove_dir_all(bio_folder);
+        let _ = fs::remove_dir_all(common_folder);
+        let _ = fs::remove_file(database_path);
+    }
+
+    #[test]
+    fn sqlite_repository_partial_refresh_removes_only_stale_texts_inside_target_folders() {
+        let (repository, database_path) = open_repository("document-text-stale");
+        let bio_folder = test_document_folder("document-text-stale-bio");
+        let common_folder = test_document_folder("document-text-stale-common");
+        let removed_path = bio_folder.join("removed.docx");
+        let kept_path = common_folder.join("kept.docx");
+        write_test_docx(&removed_path, "削除予定本文");
+        write_test_docx(&kept_path, "保持する本文");
+        let removed_asset = sample_document_asset(&removed_path);
+        let kept_asset = sample_document_asset(&kept_path);
+        repository
+            .replace_assets(
+                AssetKind::Document,
+                &[removed_asset.clone(), kept_asset.clone()],
+            )
+            .expect("document assets should save");
+        repository
+            .refresh_document_texts_all(
+                &[removed_asset.clone(), kept_asset.clone()],
+                "2026-06-14T01:00:00.000Z",
+            )
+            .expect("initial document texts should refresh");
+
+        repository
+            .replace_assets(AssetKind::Document, &[kept_asset.clone()])
+            .expect("document assets should save");
+        repository
+            .refresh_document_texts_for_folders(
+                &[bio_folder.to_string_lossy().to_string()],
+                &[],
+                "2026-06-14T02:00:00.000Z",
+            )
+            .expect("target folder text should be removed");
+
+        assert!(repository
+            .get_document_text(&removed_asset.file_path)
+            .expect("removed text lookup should work")
+            .is_none());
+        assert!(repository
+            .get_document_text(&kept_asset.file_path)
+            .expect("kept text lookup should work")
+            .is_some());
+
+        let _ = fs::remove_dir_all(bio_folder);
+        let _ = fs::remove_dir_all(common_folder);
+        let _ = fs::remove_file(database_path);
+    }
+
+    #[test]
+    fn sqlite_repository_partial_refresh_skips_unchanged_target_docx() {
+        let (repository, database_path) = open_repository("document-text-partial-skip");
+        let folder = test_document_folder("document-text-partial-skip-source");
+        let docx_path = folder.join("lesson.docx");
+        write_test_docx(&docx_path, "初回の本文");
+        let asset = sample_document_asset(&docx_path);
+        repository
+            .replace_assets(AssetKind::Document, &[asset.clone()])
+            .expect("document asset should save");
+        repository
+            .refresh_document_texts_all(&[asset.clone()], "2026-06-14T01:00:00.000Z")
+            .expect("initial document text should refresh");
+        fs::write(&docx_path, b"broken but metadata record is unchanged")
+            .expect("docx source should be overwritten");
+
+        repository
+            .refresh_document_texts_for_folders(
+                &[folder.to_string_lossy().to_string()],
+                &[asset.clone()],
+                "2026-06-14T02:00:00.000Z",
+            )
+            .expect("unchanged metadata should reuse existing text");
+
+        let stored = repository
+            .get_document_text(&asset.file_path)
+            .expect("document text should load")
+            .expect("document text should exist");
+
+        assert_eq!(stored.status, DocumentTextStatus::Ready);
+        assert_eq!(stored.extracted_text, "初回の本文");
+        assert_eq!(stored.extracted_at, "2026-06-14T01:00:00.000Z");
+
+        let _ = fs::remove_dir_all(folder);
+        let _ = fs::remove_file(database_path);
+    }
+
+    #[test]
+    fn sqlite_repository_partial_refresh_marks_broken_docx_failed_without_stopping_other_updates() {
+        let (repository, database_path) = open_repository("document-text-partial-broken");
+        let folder = test_document_folder("document-text-partial-broken-source");
+        let good_path = folder.join("good.docx");
+        let broken_path = folder.join("broken.docx");
+        write_test_docx(&good_path, "正常な本文");
+        fs::write(&broken_path, b"not a docx").expect("broken docx should be saved");
+        let good_asset = sample_document_asset(&good_path);
+        let broken_asset = sample_document_asset(&broken_path);
+        repository
+            .replace_assets(
+                AssetKind::Document,
+                &[good_asset.clone(), broken_asset.clone()],
+            )
+            .expect("document assets should save");
+
+        repository
+            .refresh_document_texts_for_folders(
+                &[folder.to_string_lossy().to_string()],
+                &[good_asset.clone(), broken_asset.clone()],
+                "2026-06-14T01:00:00.000Z",
+            )
+            .expect("target document texts should refresh");
+
+        let good_text = repository
+            .get_document_text(&good_asset.file_path)
+            .expect("good text should load")
+            .expect("good text should exist");
+        let broken_text = repository
+            .get_document_text(&broken_asset.file_path)
+            .expect("broken text should load")
+            .expect("broken text should exist");
+
+        assert_eq!(good_text.status, DocumentTextStatus::Ready);
+        assert_eq!(good_text.extracted_text, "正常な本文");
+        assert_eq!(broken_text.status, DocumentTextStatus::Failed);
+        assert!(broken_text
+            .error_message
+            .as_deref()
+            .unwrap_or("")
+            .contains("docx"));
+
+        let _ = fs::remove_dir_all(folder);
+        let _ = fs::remove_file(database_path);
     }
 
     #[test]

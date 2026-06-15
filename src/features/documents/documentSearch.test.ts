@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import type { DocumentText } from "../storage/sqliteDatabase";
 import type { DocumentAsset } from "./documentTypes";
 import { getDocumentSearchResults, matchesDocumentQuery } from "./documentSearch";
 
@@ -11,6 +12,18 @@ const sampleDocument = (overrides: Partial<DocumentAsset> = {}): DocumentAsset =
   extension: ".pdf",
   modifiedAt: "2026-06-12T00:00:00.000Z",
   kind: "document",
+  ...overrides
+});
+
+const sampleDocumentText = (overrides: Partial<DocumentText> = {}): DocumentText => ({
+  assetId: "C:\\Materials\\Biology\\cell-respiration.docx",
+  filePath: "C:\\Materials\\Biology\\cell-respiration.docx",
+  extractedText: "細胞呼吸では、グルコースが分解され、ATPが合成されます。",
+  extractedAt: "2026-06-14T01:00:00.000Z",
+  sourceModifiedAt: "2026-06-12T00:00:00.000Z",
+  sourceSize: 256,
+  status: "ready",
+  errorMessage: null,
   ...overrides
 });
 
@@ -39,6 +52,90 @@ describe("documentSearch", () => {
 
   it("does not match an unrelated query", () => {
     expect(matchesDocumentQuery(sampleDocument(), "edo")).toBe(false);
+  });
+
+  it("matches a docx by extracted body text", () => {
+    const document = sampleDocument({
+      id: "C:\\Materials\\Biology\\cell-respiration.docx",
+      fileName: "cell-respiration.docx",
+      filePath: "C:\\Materials\\Biology\\cell-respiration.docx",
+      extension: ".docx"
+    });
+
+    expect(getDocumentSearchResults([document], "グルコース", [sampleDocumentText()])).toMatchObject([
+      { fileName: "cell-respiration.docx" }
+    ]);
+  });
+
+  it("matches a term that appears only in docx body text", () => {
+    const document = sampleDocument({
+      id: "C:\\Materials\\Biology\\lesson.docx",
+      fileName: "lesson.docx",
+      filePath: "C:\\Materials\\Biology\\lesson.docx",
+      extension: ".docx"
+    });
+
+    expect(
+      getDocumentSearchResults(
+        [document],
+        "グルコース",
+        [sampleDocumentText({ filePath: "C:\\Materials\\Biology\\lesson.docx" })]
+      )
+    ).toHaveLength(1);
+  });
+
+  it("does not use stored PDF text as a body search target", () => {
+    const document = sampleDocument({
+      id: "C:\\Materials\\Biology\\lesson.pdf",
+      fileName: "lesson.pdf",
+      filePath: "C:\\Materials\\Biology\\lesson.pdf",
+      extension: ".pdf"
+    });
+
+    expect(
+      getDocumentSearchResults(
+        [document],
+        "グルコース",
+        [sampleDocumentText({ filePath: "C:\\Materials\\Biology\\lesson.pdf" })]
+      )
+    ).toEqual([]);
+  });
+
+  it("ignores failed docx extraction records without failing the search", () => {
+    const document = sampleDocument({
+      id: "C:\\Materials\\Biology\\broken.docx",
+      fileName: "broken.docx",
+      filePath: "C:\\Materials\\Biology\\broken.docx",
+      extension: ".docx"
+    });
+
+    expect(
+      getDocumentSearchResults(
+        [document],
+        "グルコース",
+        [
+          sampleDocumentText({
+            filePath: "C:\\Materials\\Biology\\broken.docx",
+            extractedText: "",
+            status: "failed",
+            errorMessage: "broken docx"
+          })
+        ]
+      )
+    ).toEqual([]);
+  });
+
+  it("adds a short body snippet when a docx body matches", () => {
+    const document = sampleDocument({
+      id: "C:\\Materials\\Biology\\cell-respiration.docx",
+      fileName: "cell-respiration.docx",
+      filePath: "C:\\Materials\\Biology\\cell-respiration.docx",
+      extension: ".docx"
+    });
+
+    expect(getDocumentSearchResults([document], "グルコース", [sampleDocumentText()])[0]).toMatchObject({
+      textSnippet: "細胞呼吸では、グルコースが分解され、ATPが合成されます。"
+    });
   });
 
   it("returns up to twenty matching documents sorted by modifiedAt descending", () => {

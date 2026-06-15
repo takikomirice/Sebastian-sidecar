@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
-import type { SebastianSqliteDatabase } from "../storage/sqliteDatabase";
+import type { DocumentFileSystemAdapter } from "../../adapters/document/documentFileSystemAdapter";
+import type { DocumentText, SebastianSqliteDatabase } from "../storage/sqliteDatabase";
 import { createSqliteDocumentRepository } from "./documentRepository";
 import type { DocumentAsset } from "./documentTypes";
 
@@ -23,6 +24,13 @@ const createDatabase = (folders: Awaited<ReturnType<SebastianSqliteDatabase["lis
   upsertAssetFolder: vi.fn(async () => undefined),
   listAssets: vi.fn(async () => []),
   replaceAssets: vi.fn(async () => undefined),
+  refreshDocumentTexts: vi.fn(async () => []),
+  refreshDocumentTextsForFolders: vi.fn(async () => []),
+  getDocumentText: vi.fn(async () => null),
+  listDocumentTexts: vi.fn(async () => []),
+  extractDocumentText: vi.fn(async () => {
+    throw new Error("not configured");
+  }),
   listParts: vi.fn(async () => []),
   savePart: vi.fn(async () => undefined),
   deletePart: vi.fn(async () => undefined),
@@ -35,6 +43,28 @@ const createDatabase = (folders: Awaited<ReturnType<SebastianSqliteDatabase["lis
   addMaterialSetFolder: vi.fn(async () => undefined),
   listMaterialSetPartIds: vi.fn(async () => []),
   addMaterialSetPart: vi.fn(async () => undefined)
+});
+
+const sampleDocumentText = (overrides: Partial<DocumentText> = {}): DocumentText => ({
+  assetId: "C:\\Materials\\Biology\\photosynthesis.docx",
+  filePath: "C:\\Materials\\Biology\\photosynthesis.docx",
+  extractedText: "光合成の本文",
+  extractedAt: "2026-06-14T01:00:00.000Z",
+  sourceModifiedAt: "2026-06-12T00:00:00.000Z",
+  sourceSize: 256,
+  status: "ready",
+  errorMessage: null,
+  ...overrides
+});
+
+const createAdapter = (overrides: Partial<DocumentFileSystemAdapter> = {}): DocumentFileSystemAdapter => ({
+  selectDocumentFolder: vi.fn().mockResolvedValue(null),
+  scanDocumentFolder: vi.fn().mockResolvedValue([]),
+  listDocxImages: vi.fn().mockResolvedValue([]),
+  copyDocxImageToClipboard: vi.fn().mockResolvedValue(undefined),
+  documentImagePathToPreviewUrl: vi.fn((filePath: string) => `asset://${filePath}`),
+  openDocumentFile: vi.fn().mockResolvedValue(undefined),
+  ...overrides
 });
 
 describe("createSqliteDocumentRepository", () => {
@@ -58,11 +88,7 @@ describe("createSqliteDocumentRepository", () => {
   it("reads documents from SQLite assets without scanning folders", async () => {
     const database = createDatabase();
     vi.mocked(database.listAssets).mockResolvedValue([sampleDocument()]);
-    const adapter = {
-      selectDocumentFolder: vi.fn().mockResolvedValue(null),
-      scanDocumentFolder: vi.fn().mockResolvedValue([]),
-      openDocumentFile: vi.fn().mockResolvedValue(undefined)
-    };
+    const adapter = createAdapter();
     const repository = createSqliteDocumentRepository(database, adapter);
 
     await expect(repository.listDocuments()).resolves.toEqual([sampleDocument()]);
@@ -70,6 +96,50 @@ describe("createSqliteDocumentRepository", () => {
     expect(database.listAssets).toHaveBeenCalledWith("document");
     expect(adapter.scanDocumentFolder).not.toHaveBeenCalled();
     expect(database.replaceAssets).not.toHaveBeenCalled();
+  });
+
+  it("gets stored document text through SQLite without scanning folders", async () => {
+    const database = createDatabase();
+    vi.mocked(database.getDocumentText).mockResolvedValue(sampleDocumentText());
+    const adapter = createAdapter();
+    const repository = createSqliteDocumentRepository(database, adapter);
+
+    await expect(repository.getDocumentText("C:\\Materials\\Biology\\photosynthesis.docx")).resolves.toEqual(
+      sampleDocumentText()
+    );
+
+    expect(database.getDocumentText).toHaveBeenCalledWith("C:\\Materials\\Biology\\photosynthesis.docx");
+    expect(adapter.scanDocumentFolder).not.toHaveBeenCalled();
+  });
+
+  it("searches docx body text from SQLite document_texts without scanning folders", async () => {
+    const docx = sampleDocument({
+      id: "C:\\Materials\\Biology\\lesson.docx",
+      fileName: "lesson.docx",
+      filePath: "C:\\Materials\\Biology\\lesson.docx",
+      extension: ".docx"
+    });
+    const database = createDatabase();
+    vi.mocked(database.listAssets).mockResolvedValue([docx]);
+    vi.mocked(database.listDocumentTexts).mockResolvedValue([
+      sampleDocumentText({
+        filePath: "C:\\Materials\\Biology\\lesson.docx",
+        extractedText: "細胞呼吸では、グルコースが分解されます。"
+      })
+    ]);
+    const adapter = createAdapter();
+    const repository = createSqliteDocumentRepository(database, adapter);
+
+    await expect(repository.search("グルコース")).resolves.toMatchObject([
+      {
+        fileName: "lesson.docx",
+        textSnippet: "細胞呼吸では、グルコースが分解されます。"
+      }
+    ]);
+
+    expect(database.listAssets).toHaveBeenCalledWith("document");
+    expect(database.listDocumentTexts).toHaveBeenCalled();
+    expect(adapter.scanDocumentFolder).not.toHaveBeenCalled();
   });
 
   it("stores successful scan results in the assets table when documents are reloaded without rejecting on one missing folder", async () => {
@@ -90,19 +160,20 @@ describe("createSqliteDocumentRepository", () => {
         updatedAt: "2026-06-12T00:00:00.000Z"
       }
     ]);
-    const adapter = {
+    const adapter = createAdapter({
       selectDocumentFolder: vi.fn().mockResolvedValue(null),
       scanDocumentFolder: vi
         .fn()
         .mockRejectedValueOnce(new Error("folder missing"))
-        .mockResolvedValueOnce([sampleDocument()]),
-      openDocumentFile: vi.fn().mockResolvedValue(undefined)
-    };
+        .mockResolvedValueOnce([sampleDocument()])
+    });
     const repository = createSqliteDocumentRepository(database, adapter);
 
     await expect(repository.reloadDocuments()).resolves.toEqual([sampleDocument()]);
 
     expect(database.replaceAssets).toHaveBeenCalledWith("document", [sampleDocument()]);
+    expect(database.refreshDocumentTexts).toHaveBeenCalledWith([sampleDocument()]);
+    expect(database.refreshDocumentTextsForFolders).not.toHaveBeenCalled();
     expect(warn).toHaveBeenCalledWith("Failed to scan document folder. Skipping it.", "C:\\Missing", expect.any(Error));
     warn.mockRestore();
   });
@@ -149,11 +220,10 @@ describe("createSqliteDocumentRepository", () => {
       }
     ]);
     vi.mocked(database.listAssets).mockResolvedValue([oldBioDocument, commonDocument]);
-    const adapter = {
+    const adapter = createAdapter({
       selectDocumentFolder: vi.fn().mockResolvedValue(null),
-      scanDocumentFolder: vi.fn().mockResolvedValue([bioDocument]),
-      openDocumentFile: vi.fn().mockResolvedValue(undefined)
-    };
+      scanDocumentFolder: vi.fn().mockResolvedValue([bioDocument])
+    });
     const repository = createSqliteDocumentRepository(database, adapter);
 
     await expect(repository.reloadDocuments(["C:\\BioDocs"])).resolves.toEqual([bioDocument, commonDocument]);
@@ -161,5 +231,53 @@ describe("createSqliteDocumentRepository", () => {
     expect(adapter.scanDocumentFolder).toHaveBeenCalledTimes(1);
     expect(adapter.scanDocumentFolder).toHaveBeenCalledWith("C:\\BioDocs");
     expect(database.replaceAssets).toHaveBeenCalledWith("document", [bioDocument, commonDocument]);
+    expect(database.refreshDocumentTextsForFolders).toHaveBeenCalledWith(["C:\\BioDocs"], [bioDocument]);
+    expect(database.refreshDocumentTexts).not.toHaveBeenCalled();
+  });
+
+  it("keeps existing document texts from other folders when a single folder is reloaded", async () => {
+    const bioDocument = sampleDocument({
+      id: "C:\\BioDocs\\new-photosynthesis.docx",
+      fileName: "new-photosynthesis.docx",
+      filePath: "C:\\BioDocs\\new-photosynthesis.docx",
+      parentPath: "C:\\BioDocs",
+      parentFolderName: "BioDocs",
+      extension: ".docx",
+      modifiedAt: "2026-06-15T00:00:00.000Z"
+    });
+    const commonDocument = sampleDocument({
+      id: "C:\\CommonDocs\\exam.docx",
+      fileName: "exam.docx",
+      filePath: "C:\\CommonDocs\\exam.docx",
+      parentPath: "C:\\CommonDocs",
+      parentFolderName: "CommonDocs",
+      extension: ".docx",
+      modifiedAt: "2026-06-13T00:00:00.000Z"
+    });
+    const database = createDatabase();
+    vi.mocked(database.listAssets).mockResolvedValue([commonDocument]);
+    vi.mocked(database.listDocumentTexts).mockResolvedValue([
+      sampleDocumentText({
+        assetId: commonDocument.id,
+        filePath: commonDocument.filePath,
+        extractedText: "対象外フォルダの本文"
+      })
+    ]);
+    const adapter = createAdapter({
+      scanDocumentFolder: vi.fn().mockResolvedValue([bioDocument])
+    });
+    const repository = createSqliteDocumentRepository(database, adapter);
+
+    await expect(repository.reloadDocuments(["C:\\BioDocs"])).resolves.toEqual([bioDocument, commonDocument]);
+    await expect(repository.listDocumentTexts()).resolves.toEqual([
+      sampleDocumentText({
+        assetId: commonDocument.id,
+        filePath: commonDocument.filePath,
+        extractedText: "対象外フォルダの本文"
+      })
+    ]);
+
+    expect(database.refreshDocumentTextsForFolders).toHaveBeenCalledWith(["C:\\BioDocs"], [bioDocument]);
+    expect(database.listDocumentTexts).toHaveBeenCalledTimes(1);
   });
 });

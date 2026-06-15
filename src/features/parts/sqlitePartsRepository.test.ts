@@ -21,6 +21,13 @@ const createDatabase = (parts: Part[] = []): SebastianSqliteDatabase => ({
   upsertAssetFolder: vi.fn(async () => undefined),
   listAssets: vi.fn(async () => []),
   replaceAssets: vi.fn(async () => undefined),
+  getDocumentText: vi.fn(async () => null),
+  listDocumentTexts: vi.fn(async () => []),
+  refreshDocumentTexts: vi.fn(async () => []),
+  refreshDocumentTextsForFolders: vi.fn(async () => []),
+  extractDocumentText: vi.fn(async () => {
+    throw new Error("not configured");
+  }),
   listParts: vi.fn(async () => [...parts]),
   savePart: vi.fn(async (part: Part) => {
     const index = parts.findIndex((candidate) => candidate.id === part.id);

@@ -32,7 +32,7 @@ import {
 } from "./features/ai/aiAdapterFactory";
 import { getAdjacentDocumentPath } from "./features/documents/documentInteraction";
 import { getDocumentSearchResults } from "./features/documents/documentSearch";
-import type { DocumentAsset, DocumentFolder } from "./features/documents/documentTypes";
+import type { DocxImageAsset, DocumentAsset, DocumentFolder } from "./features/documents/documentTypes";
 import { getAdjacentImagePath, getVisibleImageSelectionPath, isImageCopyShortcut } from "./features/images/imageInteraction";
 import { getImageSearchResults } from "./features/images/imageSearch";
 import { ALL_MATERIAL_SETS_ID } from "./features/materialSets/materialSetsRepository";
@@ -41,7 +41,7 @@ import { getPartSearchResults, markPartUsed } from "./features/parts/partSearch"
 import { sampleParts } from "./features/parts/sampleParts";
 import { DEFAULT_SEARCH_TARGET, SEARCH_TARGET_OPTIONS, isSearchTarget, type SearchTarget } from "./features/search/searchTargets";
 import { createAppStorage } from "./features/storage/appStorage";
-import type { MaterialSet, SqliteAssetFolder } from "./features/storage/sqliteDatabase";
+import type { DocumentText, MaterialSet, SqliteAssetFolder } from "./features/storage/sqliteDatabase";
 import type { ImageAsset, ImageFolder } from "./types/image";
 import type { Part, PartDraft } from "./types/part";
 
@@ -53,6 +53,7 @@ const materialSetsRepository = appStorage.materialSetsRepository;
 const clipboardAdapter = createDefaultClipboardAdapter();
 
 const IMAGE_PREVIEW_DEFAULT_HEIGHT_PX = 236;
+const DOCX_BODY_PREVIEW_CHAR_LIMIT = 4000;
 
 const formatDate = (isoDate: string): string => new Date(isoDate).toLocaleDateString("ja-JP");
 
@@ -117,6 +118,51 @@ const isPathInsideFolder = (filePath: string, folderPath: string): boolean => {
   return normalizedFilePath === normalizedFolderPath || normalizedFilePath.startsWith(`${normalizedFolderPath}\\`);
 };
 
+const normalizePathForLookup = (filePath: string): string => filePath.replace(/\//g, "\\").toLocaleLowerCase("ja-JP");
+
+const isDocxDocument = (document: DocumentAsset): boolean =>
+  document.extension.trim().toLocaleLowerCase("ja-JP") === ".docx";
+
+const getDocxBodyStatusLabel = (documentText: DocumentText | null): string => {
+  if (!documentText) {
+    return "本文未索引";
+  }
+
+  if (documentText.status === "failed") {
+    return "本文抽出失敗";
+  }
+
+  if (documentText.status === "ready") {
+    return "本文抽出済み";
+  }
+
+  return "本文未索引";
+};
+
+const getDocxBodyPreview = (documentText: DocumentText | null): string => {
+  if (!documentText) {
+    return "docx本文はまだ索引されていません。再読込してください。";
+  }
+
+  if (documentText.status === "failed") {
+    return documentText.errorMessage?.trim() || "docx本文を抽出できませんでした。";
+  }
+
+  if (documentText.status !== "ready") {
+    return "docx本文はまだ索引されていません。再読込してください。";
+  }
+
+  const extractedText = documentText.extractedText.trim();
+
+  if (!extractedText) {
+    return "抽出本文はありません。";
+  }
+
+  return extractedText.length > DOCX_BODY_PREVIEW_CHAR_LIMIT
+    ? `${extractedText.slice(0, DOCX_BODY_PREVIEW_CHAR_LIMIT)}\n…`
+    : extractedText;
+};
+
 const filterImagesByMaterialSetFolders = (
   sourceImages: ImageAsset[],
   materialSetFolders: SqliteAssetFolder[]
@@ -150,6 +196,33 @@ const filterDocumentsByMaterialSetFolders = (
 const getMaterialSetFolderPaths = (materialSetFolders: SqliteAssetFolder[], kind: SqliteAssetFolder["kind"]): string[] =>
   Array.from(new Set(materialSetFolders.filter((folder) => folder.kind === kind).map((folder) => folder.path)));
 
+const getFolderDisplayName = (folderPath: string): string => {
+  const normalizedPath = folderPath.trim().replace(/[\\/]+$/, "");
+  const folderName = normalizedPath.split(/[\\/]/).filter(Boolean).pop();
+
+  return folderName ?? "";
+};
+
+const getMaterialFolderSummary = (folderPaths: string[]): string => {
+  const paths = folderPaths.filter((folderPath) => folderPath.trim().length > 0);
+
+  if (paths.length === 0) {
+    return "未指定";
+  }
+
+  const firstFolderName = paths.map(getFolderDisplayName).find((folderName) => folderName.length > 0);
+
+  if (!firstFolderName) {
+    return `教材フォルダ ${paths.length}件`;
+  }
+
+  if (paths.length === 1) {
+    return firstFolderName;
+  }
+
+  return `${firstFolderName} ほか${paths.length - 1}件`;
+};
+
 function App() {
   const isAgentAdapterSelectEnabled = isMockAgentEnabled(import.meta.env);
   const [parts, setParts] = useState<Part[]>([]);
@@ -157,6 +230,7 @@ function App() {
   const [images, setImages] = useState<ImageAsset[]>([]);
   const [documentFolders, setDocumentFolders] = useState<DocumentFolder[]>([]);
   const [documents, setDocuments] = useState<DocumentAsset[]>([]);
+  const [documentTexts, setDocumentTexts] = useState<DocumentText[]>([]);
   const [materialSets, setMaterialSets] = useState<MaterialSet[]>([]);
   const [selectedMaterialSetId, setSelectedMaterialSetId] = useState(ALL_MATERIAL_SETS_ID);
   const [selectedMaterialSetFolders, setSelectedMaterialSetFolders] = useState<SqliteAssetFolder[]>([]);
@@ -173,11 +247,15 @@ function App() {
   const [, setStatus] = useState("準備完了");
   const [isEditing, setIsEditing] = useState(false);
   const [isCopyingImage, setIsCopyingImage] = useState(false);
+  const [isCopyingDocxImageId, setIsCopyingDocxImageId] = useState<string | null>(null);
   const [isOpeningDocument, setIsOpeningDocument] = useState(false);
   const [isReloadingImages, setIsReloadingImages] = useState(false);
   const [isReloadingDocuments, setIsReloadingDocuments] = useState(false);
   const [imageError, setImageError] = useState("");
   const [documentError, setDocumentError] = useState("");
+  const [docxImages, setDocxImages] = useState<DocxImageAsset[]>([]);
+  const [isLoadingDocxImages, setIsLoadingDocxImages] = useState(false);
+  const [docxImageError, setDocxImageError] = useState("");
   const [isPreviewCollapsed, setIsPreviewCollapsed] = useState(false);
   const [appMode, setAppMode] = useState<AppMode>("local");
   const [agentThreads, setAgentThreads] = useState<AgentThread[]>(() => [
@@ -244,8 +322,28 @@ function App() {
   const visibleDocumentFolderCount = isAllMaterialSetsSelected
     ? documentFolders.length
     : selectedMaterialSetFolders.filter((folder) => folder.kind === "document").length;
+  const selectedMaterialSetFolderPaths = useMemo(
+    () => Array.from(new Set(selectedMaterialSetFolders.map((folder) => folder.path))),
+    [selectedMaterialSetFolders]
+  );
+  const selectedMaterialSetFolderSummary = useMemo(
+    () => getMaterialFolderSummary(selectedMaterialSetFolderPaths),
+    [selectedMaterialSetFolderPaths]
+  );
   const isImageIndexEmpty = visibleImageFolderCount > 0 && visibleImages.length === 0;
   const isDocumentIndexEmpty = visibleDocumentFolderCount > 0 && visibleDocuments.length === 0;
+  const readyDocumentTextPaths = useMemo(
+    () =>
+      new Set(
+        documentTexts
+          .filter((documentText) => documentText.status === "ready" && documentText.extractedText.trim().length > 0)
+          .map((documentText) => normalizePathForLookup(documentText.filePath))
+      ),
+    [documentTexts]
+  );
+  const hasVisibleUnindexedDocx = visibleDocuments.some(
+    (document) => isDocxDocument(document) && !readyDocumentTextPaths.has(normalizePathForLookup(document.filePath))
+  );
 
   const selectedPart = useMemo(
     () => visibleParts.find((part) => part.id === selectedId) ?? null,
@@ -254,7 +352,10 @@ function App() {
 
   const searchResults = useMemo(() => getPartSearchResults(visibleParts, query), [visibleParts, query]);
   const imageSearchResults = useMemo(() => getImageSearchResults(visibleImages, query), [visibleImages, query]);
-  const documentSearchResults = useMemo(() => getDocumentSearchResults(visibleDocuments, query), [visibleDocuments, query]);
+  const documentSearchResults = useMemo(
+    () => getDocumentSearchResults(visibleDocuments, query, documentTexts),
+    [documentTexts, visibleDocuments, query]
+  );
   const selectedImage = useMemo(
     () => visibleImages.find((image) => image.filePath === selectedImagePath) ?? null,
     [selectedImagePath, visibleImages]
@@ -263,6 +364,26 @@ function App() {
     () => visibleDocuments.find((document) => document.filePath === selectedDocumentPath) ?? null,
     [selectedDocumentPath, visibleDocuments]
   );
+  const selectedDocumentText = useMemo(() => {
+    if (!selectedDocument) {
+      return null;
+    }
+
+    return (
+      documentTexts.find(
+        (documentText) => normalizePathForLookup(documentText.filePath) === normalizePathForLookup(selectedDocument.filePath)
+      ) ?? null
+    );
+  }, [documentTexts, selectedDocument]);
+  const selectedDocumentSearchResult = useMemo(
+    () => documentSearchResults.find((document) => document.filePath === selectedDocumentPath) ?? null,
+    [documentSearchResults, selectedDocumentPath]
+  );
+  const canCopySelectedDocumentText =
+    selectedDocument !== null &&
+    isDocxDocument(selectedDocument) &&
+    selectedDocumentText?.status === "ready" &&
+    selectedDocumentText.extractedText.trim().length > 0;
   const selectedImagePreviewUrl = useMemo(
     () => (selectedImage ? imageRepository.imagePathToPreviewUrl(selectedImage.filePath) : ""),
     [selectedImage]
@@ -317,6 +438,15 @@ function App() {
     ]);
     setSelectedMaterialSetFolders(folders);
     setSelectedMaterialSetPartIds(partIds);
+  };
+
+  const loadDocumentTextsSafely = async (): Promise<DocumentText[]> => {
+    try {
+      return await documentRepository.listDocumentTexts();
+    } catch (error) {
+      console.warn("Failed to load document text index. Continuing with metadata-only search.", error);
+      return [];
+    }
   };
 
   const selectMaterialSet = async (materialSetId: string) => {
@@ -405,8 +535,8 @@ function App() {
         setSelectedImagePath(storedImages[0]?.filePath ?? null);
       } catch (error) {
         console.error("Failed to load image folders.", error);
-        setImageError("画像フォルダの読み込みに失敗しました。");
-        setStatus("画像フォルダの読み込みに失敗しました");
+        setImageError("教材フォルダの読み込みに失敗しました。");
+        setStatus("教材フォルダの読み込みに失敗しました");
       }
     };
 
@@ -424,12 +554,16 @@ function App() {
           return;
         }
 
-        const storedDocuments = await documentRepository.listDocuments();
+        const [storedDocuments, storedDocumentTexts] = await Promise.all([
+          documentRepository.listDocuments(),
+          loadDocumentTextsSafely()
+        ]);
         setDocuments(storedDocuments);
+        setDocumentTexts(storedDocumentTexts);
         setSelectedDocumentPath(storedDocuments[0]?.filePath ?? null);
       } catch (error) {
         console.error("Failed to load document folders.", error);
-        setDocumentError("文書フォルダの読み込みに失敗しました");
+        setDocumentError("教材フォルダの読み込みに失敗しました");
       }
     };
 
@@ -505,6 +639,47 @@ function App() {
 
     selectedDocumentResultRef.current?.scrollIntoView?.({ block: "nearest" });
   }, [searchTarget, selectedDocumentPath]);
+
+  useEffect(() => {
+    let isCancelled = false;
+
+    if (searchTarget !== "documents" || !selectedDocument || !isDocxDocument(selectedDocument)) {
+      setDocxImages([]);
+      setDocxImageError("");
+      setIsLoadingDocxImages(false);
+      return () => {
+        isCancelled = true;
+      };
+    }
+
+    setIsLoadingDocxImages(true);
+    setDocxImageError("");
+
+    documentRepository
+      .listDocxImages(selectedDocument.filePath)
+      .then((images) => {
+        if (!isCancelled) {
+          setDocxImages(Array.isArray(images) ? images : []);
+        }
+      })
+      .catch((error) => {
+        console.error("Failed to list docx images.", error);
+
+        if (!isCancelled) {
+          setDocxImages([]);
+          setDocxImageError("docx内画像抽出失敗");
+        }
+      })
+      .finally(() => {
+        if (!isCancelled) {
+          setIsLoadingDocxImages(false);
+        }
+      });
+
+    return () => {
+      isCancelled = true;
+    };
+  }, [searchTarget, selectedDocument]);
 
   useEffect(() => {
     if (appMode === "agent") {
@@ -625,61 +800,47 @@ function App() {
     setStatus("新規作成");
   };
 
-  const addImageFolder = async () => {
+  const addMaterialFolder = async () => {
     try {
-      const folder = await imageRepository.selectAndAddFolder();
+      const imageFolder = await imageRepository.selectAndAddFolder();
 
-      if (!folder) {
-        setStatus("画像フォルダ選択をキャンセルしました");
+      if (!imageFolder) {
+        setStatus("教材フォルダ選択をキャンセルしました");
         return;
       }
 
+      const documentFolder = await documentRepository.addFolder(imageFolder.path);
+
       if (!isAllMaterialSetsSelected) {
-        await materialSetsRepository.addFolder(selectedMaterialSetId, "image", folder.path);
+        await Promise.all([
+          materialSetsRepository.addFolder(selectedMaterialSetId, "image", imageFolder.path),
+          materialSetsRepository.addFolder(selectedMaterialSetId, "document", documentFolder.path)
+        ]);
         await refreshMaterialSetLinks(selectedMaterialSetId);
       }
 
-      const nextFolders = await imageRepository.listFolders();
-      const nextImages = await imageRepository.listImages();
-      setImageFolders(nextFolders);
+      const [nextImageFolders, nextImages, nextDocumentFolders, nextDocuments, nextDocumentTexts] = await Promise.all([
+        imageRepository.listFolders(),
+        imageRepository.listImages(),
+        documentRepository.listFolders(),
+        documentRepository.listDocuments(),
+        loadDocumentTextsSafely()
+      ]);
+      setImageFolders(nextImageFolders);
       setImages(nextImages);
-      setSelectedImagePath(nextImages[0]?.filePath ?? null);
-      setImageError("");
-      setSearchTarget("images");
-      setStatus("画像フォルダを追加しました");
-    } catch (error) {
-      console.error("Failed to add image folder.", error);
-      setImageError("画像フォルダの追加に失敗しました。");
-      setStatus("画像フォルダの追加に失敗しました");
-    }
-  };
-
-  const addDocumentFolder = async () => {
-    try {
-      const folder = await documentRepository.selectAndAddFolder();
-
-      if (!folder) {
-        setStatus("文書フォルダ選択をキャンセルしました");
-        return;
-      }
-
-      if (!isAllMaterialSetsSelected) {
-        await materialSetsRepository.addFolder(selectedMaterialSetId, "document", folder.path);
-        await refreshMaterialSetLinks(selectedMaterialSetId);
-      }
-
-      const nextFolders = await documentRepository.listFolders();
-      const nextDocuments = await documentRepository.listDocuments();
-      setDocumentFolders(nextFolders);
+      setDocumentFolders(nextDocumentFolders);
       setDocuments(nextDocuments);
+      setDocumentTexts(nextDocumentTexts);
+      setSelectedImagePath(nextImages[0]?.filePath ?? null);
       setSelectedDocumentPath(nextDocuments[0]?.filePath ?? null);
+      setImageError("");
       setDocumentError("");
-      setSearchTarget("documents");
-      setStatus("文書フォルダを追加しました");
+      setStatus("教材フォルダを追加しました");
     } catch (error) {
-      console.error("Failed to add document folder.", error);
-      setDocumentError("文書フォルダの追加に失敗しました");
-      setStatus("文書フォルダの追加に失敗しました");
+      console.error("Failed to add material folder.", error);
+      setImageError("教材フォルダの追加に失敗しました。");
+      setDocumentError("教材フォルダの追加に失敗しました。");
+      setStatus("教材フォルダの追加に失敗しました");
     }
   };
 
@@ -729,6 +890,7 @@ function App() {
         ? undefined
         : getMaterialSetFolderPaths(selectedMaterialSetFolders, "document");
       const nextDocuments = await documentRepository.reloadDocuments(reloadFolderPaths);
+      const nextDocumentTexts = await loadDocumentTextsSafely();
       const nextSelectedPath =
         selectedDocumentPath && nextDocuments.some((document) => document.filePath === selectedDocumentPath)
           ? selectedDocumentPath
@@ -736,6 +898,7 @@ function App() {
 
       setDocumentFolders(nextFolders);
       setDocuments(nextDocuments);
+      setDocumentTexts(nextDocumentTexts);
       setSelectedDocumentPath(nextSelectedPath);
       setStatus(isAllMaterialSetsSelected ? "文書を再読込しました" : "教材セットの文書を再読込しました");
     } catch (error) {
@@ -815,6 +978,43 @@ function App() {
     } finally {
       isCopyingImageRef.current = false;
       setIsCopyingImage(false);
+    }
+  };
+
+  const copySelectedDocumentText = async () => {
+    if (!selectedDocument || !canCopySelectedDocumentText || !selectedDocumentText) {
+      return;
+    }
+
+    try {
+      await clipboardAdapter.writeText(selectedDocumentText.extractedText);
+      setStatus("docx本文をコピーしました");
+      setDocumentError("");
+    } catch (error) {
+      console.error("Failed to copy docx body text.", error);
+      setDocumentError("本文コピーに失敗しました");
+      setStatus("本文コピーに失敗しました");
+    }
+  };
+
+  const copyDocxImage = async (image: DocxImageAsset) => {
+    if (!selectedDocument || isCopyingDocxImageId) {
+      return;
+    }
+
+    setIsCopyingDocxImageId(image.id);
+    setDocxImageError("");
+    setStatus("docx内画像をコピー中");
+
+    try {
+      await documentRepository.copyDocxImageToClipboard(selectedDocument.filePath, image.mediaPath);
+      setStatus("docx内画像をコピーしました");
+    } catch (error) {
+      console.error("Failed to copy docx image.", error);
+      setDocxImageError("docx内画像コピーに失敗しました");
+      setStatus("docx内画像コピーに失敗しました");
+    } finally {
+      setIsCopyingDocxImageId(null);
     }
   };
 
@@ -1073,13 +1273,23 @@ function App() {
           variant="primary"
         />
       ) : searchTarget === "documents" ? (
-        <IconButton
-          disabled={!selectedDocument || isOpeningDocument}
-          icon={<ExternalLink size={14} />}
-          label={isOpeningDocument ? "起動中" : "外部で開く"}
-          onClick={openSelectedDocument}
-          variant="primary"
-        />
+        <>
+          {selectedDocument && isDocxDocument(selectedDocument) ? (
+            <IconButton
+              disabled={!canCopySelectedDocumentText}
+              icon={<Copy size={14} />}
+              label="本文をコピー"
+              onClick={copySelectedDocumentText}
+            />
+          ) : null}
+          <IconButton
+            disabled={!selectedDocument || isOpeningDocument}
+            icon={<ExternalLink size={14} />}
+            label={isOpeningDocument ? "起動中" : "外部で開く"}
+            onClick={openSelectedDocument}
+            variant="primary"
+          />
+        </>
       ) : (
         <IconButton icon={<Copy size={14} />} label="本文をコピー" onClick={copyPartBody} variant="primary" />
       )}
@@ -1093,6 +1303,92 @@ function App() {
       >
         {isPreviewCollapsed ? "＜" : "V"}
       </button>
+    </>
+  );
+  const materialSetControls = (
+    <>
+      <div className="materialSetBar">
+        <label className="materialSetSelectLabel">
+          <span>教材セット</span>
+          <select
+            aria-label="教材セット"
+            className="materialSetSelect"
+            value={selectedMaterialSetId}
+            onChange={(event) => {
+              void selectMaterialSet(event.target.value);
+            }}
+          >
+            <option value={ALL_MATERIAL_SETS_ID}>すべて</option>
+            {materialSets.map((materialSet) => (
+              <option key={materialSet.id} value={materialSet.id}>
+                {materialSet.name}
+              </option>
+            ))}
+          </select>
+        </label>
+        <div className="materialSetActions">
+          <IconButton icon={<Plus size={14} />} label="教材セット追加" onClick={createMaterialSet} />
+          <IconButton
+            disabled={!selectedMaterialSet}
+            icon={<Edit3 size={14} />}
+            label="教材セット編集"
+            onClick={() => {
+              if (selectedMaterialSet) {
+                openMaterialSetEditor(selectedMaterialSet);
+              }
+            }}
+          />
+          <IconButton
+            disabled={!selectedMaterialSet}
+            icon={<Trash2 size={14} />}
+            label="教材セット削除"
+            onClick={deleteSelectedMaterialSet}
+            variant="danger"
+          />
+        </div>
+      </div>
+      {isMaterialSetEditorOpen && selectedMaterialSet ? (
+        <div className="materialSetEditor">
+          <label>
+            教材セット名
+            <input
+              aria-label="教材セット名"
+              value={materialSetDraft.name}
+              onChange={(event) => setMaterialSetDraft((current) => ({ ...current, name: event.target.value }))}
+            />
+          </label>
+          <label>
+            説明
+            <input
+              aria-label="教材セット説明"
+              value={materialSetDraft.description}
+              onChange={(event) =>
+                setMaterialSetDraft((current) => ({ ...current, description: event.target.value }))
+              }
+            />
+          </label>
+          <label className="wide">
+            AGENT初期指示
+            <textarea
+              aria-label="教材セットAGENT指示"
+              rows={3}
+              value={materialSetDraft.agentInstructions}
+              onChange={(event) =>
+                setMaterialSetDraft((current) => ({ ...current, agentInstructions: event.target.value }))
+              }
+            />
+          </label>
+          <div className="materialFolderEditorRow wide">
+            <span>教材フォルダ</span>
+            <IconButton icon={<FolderPlus size={14} />} iconOnly label="教材フォルダ指定" onClick={addMaterialFolder} />
+            <p>{selectedMaterialSetFolderSummary}</p>
+          </div>
+          <div className="buttonRow compact">
+            <IconButton icon={<Save size={14} />} label="教材セット保存" onClick={saveMaterialSet} variant="primary" />
+            <IconButton icon={<X size={14} />} label="教材セット編集を閉じる" onClick={() => setIsMaterialSetEditorOpen(false)} />
+          </div>
+        </div>
+      ) : null}
     </>
   );
 
@@ -1116,6 +1412,7 @@ function App() {
           AGENT
         </button>
       </div>
+      {materialSetControls}
 
       {appMode === "agent" ? (
         <AgentPanel
@@ -1165,83 +1462,6 @@ function App() {
       ) : (
         <>
           <section className="section searchPanel" aria-label="候補検索" onKeyDown={handleSearchPanelKeyDown}>
-        <div className="materialSetBar">
-          <label className="materialSetSelectLabel">
-            <span>教材セット</span>
-            <select
-              aria-label="教材セット"
-              className="materialSetSelect"
-              value={selectedMaterialSetId}
-              onChange={(event) => {
-                void selectMaterialSet(event.target.value);
-              }}
-            >
-              <option value={ALL_MATERIAL_SETS_ID}>すべて</option>
-              {materialSets.map((materialSet) => (
-                <option key={materialSet.id} value={materialSet.id}>
-                  {materialSet.name}
-                </option>
-              ))}
-            </select>
-          </label>
-          <div className="materialSetActions">
-            <IconButton icon={<Plus size={14} />} label="教材セット追加" onClick={createMaterialSet} />
-            <IconButton
-              disabled={!selectedMaterialSet}
-              icon={<Edit3 size={14} />}
-              label="教材セット編集"
-              onClick={() => {
-                if (selectedMaterialSet) {
-                  openMaterialSetEditor(selectedMaterialSet);
-                }
-              }}
-            />
-            <IconButton
-              disabled={!selectedMaterialSet}
-              icon={<Trash2 size={14} />}
-              label="教材セット削除"
-              onClick={deleteSelectedMaterialSet}
-              variant="danger"
-            />
-          </div>
-        </div>
-        {isMaterialSetEditorOpen && selectedMaterialSet ? (
-          <div className="materialSetEditor">
-            <label>
-              教材セット名
-              <input
-                aria-label="教材セット名"
-                value={materialSetDraft.name}
-                onChange={(event) => setMaterialSetDraft((current) => ({ ...current, name: event.target.value }))}
-              />
-            </label>
-            <label>
-              説明
-              <input
-                aria-label="教材セット説明"
-                value={materialSetDraft.description}
-                onChange={(event) =>
-                  setMaterialSetDraft((current) => ({ ...current, description: event.target.value }))
-                }
-              />
-            </label>
-            <label className="wide">
-              AGENT初期指示
-              <textarea
-                aria-label="教材セットAGENT指示"
-                rows={3}
-                value={materialSetDraft.agentInstructions}
-                onChange={(event) =>
-                  setMaterialSetDraft((current) => ({ ...current, agentInstructions: event.target.value }))
-                }
-              />
-            </label>
-            <div className="buttonRow compact">
-              <IconButton icon={<Save size={14} />} label="教材セット保存" onClick={saveMaterialSet} variant="primary" />
-              <IconButton icon={<X size={14} />} label="教材セット編集を閉じる" onClick={() => setIsMaterialSetEditorOpen(false)} />
-            </div>
-          </div>
-        ) : null}
         <div className="searchRow">
           <label className="searchBox">
             <Search size={16} aria-hidden="true" />
@@ -1274,7 +1494,7 @@ function App() {
                 searchTarget === "parts"
                   ? "タイトル、カテゴリ、タグ、本文"
                   : searchTarget === "documents"
-                    ? "ファイル名、フォルダ、拡張子、更新日"
+                    ? "ファイル名、フォルダ、拡張子、更新日、docx本文"
                     : "ファイル名、フォルダ、拡張子"
               }
             />
@@ -1287,20 +1507,22 @@ function App() {
                 <IconButton
                   disabled={visibleDocumentFolderCount === 0 || isReloadingDocuments}
                   icon={<RefreshCw size={14} />}
+                  iconOnly
                   label={isReloadingDocuments ? "再読込中" : "再読込"}
                   onClick={reloadDocuments}
                 />
-                <IconButton icon={<FolderPlus size={14} />} label="文書フォルダ" onClick={addDocumentFolder} />
+                <IconButton icon={<FolderPlus size={14} />} iconOnly label="教材フォルダ" onClick={addMaterialFolder} />
               </>
             ) : (
               <>
                 <IconButton
                   disabled={visibleImageFolderCount === 0 || isReloadingImages}
                   icon={<RefreshCw size={14} />}
+                  iconOnly
                   label={isReloadingImages ? "再読込中" : "再読込"}
                   onClick={reloadImages}
                 />
-                <IconButton icon={<FolderPlus size={14} />} label="画像フォルダ" onClick={addImageFolder} />
+                <IconButton icon={<FolderPlus size={14} />} iconOnly label="教材フォルダ" onClick={addMaterialFolder} />
               </>
             )}
           </div>
@@ -1329,7 +1551,7 @@ function App() {
               ? documentSearchResults.map((document) => (
                   <button
                     aria-label={`文書候補: ${document.fileName}`}
-                    className={`resultRow ${document.filePath === selectedDocumentPath ? "selected" : ""}`}
+                    className={`resultRow documentResultRow ${document.filePath === selectedDocumentPath ? "selected" : ""}`}
                     key={document.id}
                     onClick={() => selectDocumentResult(document)}
                     ref={document.filePath === selectedDocumentPath ? selectedDocumentResultRef : null}
@@ -1342,6 +1564,7 @@ function App() {
                     <span className="resultTags">
                       {document.extension} / {formatDate(document.modifiedAt)}
                     </span>
+                    {document.textSnippet ? <span className="resultSnippet">{document.textSnippet}</span> : null}
                   </button>
                 ))
             : imageSearchResults.map((image) => (
@@ -1368,7 +1591,7 @@ function App() {
           {searchTarget === "images" && imageError ? <p className="errorText listMessage">{imageError}</p> : null}
           {searchTarget === "documents" && visibleDocumentFolderCount === 0 ? (
             <p className="emptyText">
-              {isAllMaterialSetsSelected ? "文書フォルダを追加してください。" : "この教材セットに文書フォルダを追加するか、教材セットを切り替えてください。"}
+              {isAllMaterialSetsSelected ? "教材フォルダを追加してください。" : "この教材セットに教材フォルダを追加するか、教材セットを切り替えてください。"}
             </p>
           ) : null}
           {searchTarget === "documents" && isDocumentIndexEmpty ? (
@@ -1377,6 +1600,15 @@ function App() {
           {searchTarget === "documents" &&
           visibleDocumentFolderCount > 0 &&
           !isDocumentIndexEmpty &&
+          query.trim().length > 0 &&
+          documentSearchResults.length === 0 &&
+          hasVisibleUnindexedDocx ? (
+            <p className="emptyText">docx本文はまだ索引されていません。再読込してください。</p>
+          ) : null}
+          {searchTarget === "documents" &&
+          visibleDocumentFolderCount > 0 &&
+          !isDocumentIndexEmpty &&
+          !(query.trim().length > 0 && documentSearchResults.length === 0 && hasVisibleUnindexedDocx) &&
           documentSearchResults.length === 0 ? (
             <p className="emptyText">
               文書候補はありません。検索語を短くするか、教材セットを切り替えるか、再読込してください。
@@ -1384,7 +1616,7 @@ function App() {
           ) : null}
           {searchTarget === "images" && visibleImageFolderCount === 0 ? (
             <p className="emptyText">
-              {isAllMaterialSetsSelected ? "画像フォルダを追加してください。" : "この教材セットに画像フォルダを追加するか、教材セットを切り替えてください。"}
+              {isAllMaterialSetsSelected ? "教材フォルダを追加してください。" : "この教材セットに教材フォルダを追加するか、教材セットを切り替えてください。"}
             </p>
           ) : null}
           {searchTarget === "images" && isImageIndexEmpty ? (
@@ -1412,7 +1644,7 @@ function App() {
                     <img alt={selectedImage.fileName} src={selectedImagePreviewUrl} />
                   </div>
                 ) : (
-                  <p className="bodyPreview">画像フォルダを追加して、候補から画像を選択してください。</p>
+                  <p className="bodyPreview">教材フォルダを追加して、候補から画像を選択してください。</p>
                 )}
               </div>
             ) : searchTarget === "documents" ? (
@@ -1429,12 +1661,66 @@ function App() {
                         </div>
                       </div>
                     </div>
-                    <p className="bodyPreview">{getDocumentPreviewMessage(selectedDocument)}</p>
+                    <p className={isDocxDocument(selectedDocument) ? "bodyPreview docxBodyPreview" : "bodyPreview"}>
+                      {isDocxDocument(selectedDocument)
+                        ? getDocxBodyPreview(selectedDocumentText)
+                        : (selectedDocumentSearchResult?.textSnippet ?? getDocumentPreviewMessage(selectedDocument))}
+                    </p>
+                    {isDocxDocument(selectedDocument) ? (
+                      <>
+                        <div className="documentStatusLine">
+                          <span>{getDocxBodyStatusLabel(selectedDocumentText)}</span>
+                        </div>
+                        <div className="docxImagesPanel">
+                          <div className="docxImagesHeader">
+                            <strong>docx内画像</strong>
+                            <span>
+                              {isLoadingDocxImages
+                                ? "確認中"
+                                : docxImageError
+                                  ? "抽出失敗"
+                                  : docxImages.length > 0
+                                    ? `${docxImages.length}件`
+                                    : "なし"}
+                            </span>
+                          </div>
+                          {docxImageError ? <p className="errorText">{docxImageError}</p> : null}
+                          {!isLoadingDocxImages && !docxImageError && docxImages.length === 0 ? (
+                            <p className="emptyText docxImagesEmpty">docx内画像なし</p>
+                          ) : null}
+                          {docxImages.length > 0 ? (
+                            <div className="docxImageList">
+                              {docxImages.map((image) => (
+                                <div className="docxImageItem" key={image.id}>
+                                  <img
+                                    alt={image.fileName}
+                                    src={documentRepository.documentImagePathToPreviewUrl(image.previewFilePath)}
+                                  />
+                                  <span>{image.fileName}</span>
+                                  <IconButton
+                                    disabled={isCopyingDocxImageId !== null}
+                                    icon={<Copy size={14} />}
+                                    label={
+                                      isCopyingDocxImageId === image.id
+                                        ? "画像コピー中"
+                                        : `画像をコピー: ${image.fileName}`
+                                    }
+                                    onClick={() => {
+                                      void copyDocxImage(image);
+                                    }}
+                                  />
+                                </div>
+                              ))}
+                            </div>
+                          ) : null}
+                        </div>
+                      </>
+                    ) : null}
                     {documentError ? <p className="errorText">{documentError}</p> : null}
                   </>
                 ) : (
                   <>
-                    <p className="bodyPreview">文書フォルダを追加して、PDFまたはdocxを選択してください。</p>
+                    <p className="bodyPreview">教材フォルダを追加して、PDFまたはdocxを選択してください。</p>
                     {documentError ? <p className="errorText">{documentError}</p> : null}
                   </>
                 )}

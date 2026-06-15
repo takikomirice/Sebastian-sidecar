@@ -165,6 +165,28 @@ textarea {
   gap: 3px;
 }
 
+.materialFolderEditorRow {
+  align-items: center;
+  color: #3a454f;
+  display: grid;
+  font-size: 0.7rem;
+  gap: 4px;
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+
+.materialFolderEditorRow > span {
+  grid-column: 1 / -1;
+}
+
+.materialFolderEditorRow p {
+  color: #66727d;
+  margin: 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .searchRow {
   align-items: stretch;
   display: grid;
@@ -241,6 +263,12 @@ textarea {
   box-shadow: inset 3px 0 0 #3d6f8f;
 }
 
+.documentResultRow {
+  align-items: flex-start;
+  flex-wrap: wrap;
+  row-gap: 2px;
+}
+
 .resultMain {
   align-items: baseline;
   display: flex;
@@ -271,6 +299,16 @@ textarea {
   color: #66727d;
   flex: 0 1 36%;
   font-size: 0.66rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.resultSnippet {
+  color: #586977;
+  flex: 1 0 100%;
+  font-size: 0.68rem;
+  line-height: 1.35;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -362,6 +400,14 @@ textarea {
   white-space: pre-wrap;
 }
 
+.docxBodyPreview {
+  display: block;
+  max-height: 84px;
+  min-height: 84px;
+  overflow-y: auto;
+  -webkit-line-clamp: unset;
+}
+
 .editPanel {
   background: #ffffff;
   border: 1px solid #d5dde4;
@@ -400,6 +446,80 @@ textarea {
 .documentPreviewPanel {
   display: grid;
   gap: 5px;
+}
+
+.documentStatusLine {
+  color: #4f6572;
+  display: flex;
+  flex-wrap: wrap;
+  font-size: 0.68rem;
+  gap: 5px;
+}
+
+.documentStatusLine span {
+  background: #eef3f5;
+  border: 1px solid #d2dde4;
+  border-radius: 4px;
+  padding: 2px 5px;
+}
+
+.docxImagesPanel {
+  border-top: 1px solid #e0e6eb;
+  display: grid;
+  gap: 5px;
+  padding-top: 5px;
+}
+
+.docxImagesHeader {
+  align-items: center;
+  color: #3a4853;
+  display: flex;
+  font-size: 0.7rem;
+  justify-content: space-between;
+}
+
+.docxImagesHeader strong {
+  font-size: 0.72rem;
+}
+
+.docxImagesHeader span {
+  color: #657380;
+  font-size: 0.66rem;
+}
+
+.docxImagesEmpty {
+  margin: 0;
+}
+
+.docxImageList {
+  display: grid;
+  gap: 5px;
+  max-height: 170px;
+  overflow: auto;
+}
+
+.docxImageItem {
+  align-items: center;
+  display: grid;
+  gap: 6px;
+  grid-template-columns: 48px minmax(0, 1fr) auto;
+}
+
+.docxImageItem img {
+  background: #eef2f4;
+  border: 1px solid #d3dbe2;
+  border-radius: 4px;
+  height: 44px;
+  object-fit: contain;
+  width: 48px;
+}
+
+.docxImageItem span {
+  color: #2b3742;
+  font-size: 0.7rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .errorText {
@@ -470,6 +590,14 @@ textarea {
   min-width: 30px;
   padding-left: 0;
   padding-right: 0;
+}
+
+.iconOnlyButton {
+  justify-content: center;
+  min-width: 30px;
+  padding-left: 0;
+  padding-right: 0;
+  width: 30px;
 }
 
 .button {
