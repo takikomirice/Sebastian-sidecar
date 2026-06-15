@@ -1,6 +1,7 @@
+use crate::document_text::{build_document_text_record, should_reuse_document_text};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
-use std::{fs, path::PathBuf};
+use std::{collections::HashMap, fs, path::PathBuf};
 
 #[derive(Clone)]
 pub struct SqliteRepository {
@@ -50,6 +51,27 @@ pub struct AssetRecord {
     pub indexed_at: String,
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DocumentTextStatus {
+    Ready,
+    Failed,
+    Unsupported,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DocumentTextRecord {
+    pub asset_id: String,
+    pub file_path: String,
+    pub extracted_text: String,
+    pub extracted_at: String,
+    pub source_modified_at: Option<String>,
+    pub source_size: Option<i64>,
+    pub status: DocumentTextStatus,
+    pub error_message: Option<String>,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PartRecord {
     pub id: String,
@@ -75,6 +97,54 @@ impl AssetKind {
     fn folder_id(self, path: &str) -> String {
         format!("{}:{path}", self.as_str())
     }
+}
+
+impl DocumentTextStatus {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Ready => "ready",
+            Self::Failed => "failed",
+            Self::Unsupported => "unsupported",
+        }
+    }
+
+    fn from_str(value: &str) -> Self {
+        match value {
+            "ready" => Self::Ready,
+            "failed" => Self::Failed,
+            "unsupported" => Self::Unsupported,
+            _ => Self::Failed,
+        }
+    }
+}
+
+fn document_text_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<DocumentTextRecord> {
+    let status_text: String = row.get(6)?;
+
+    Ok(DocumentTextRecord {
+        asset_id: row.get(0)?,
+        file_path: row.get(1)?,
+        extracted_text: row.get(2)?,
+        extracted_at: row.get(3)?,
+        source_modified_at: row.get(4)?,
+        source_size: row.get(5)?,
+        status: DocumentTextStatus::from_str(&status_text),
+        error_message: row.get(7)?,
+    })
+}
+
+fn normalize_path_for_comparison(path: &str) -> String {
+    path.replace('/', "\\")
+        .trim_end_matches('\\')
+        .to_lowercase()
+}
+
+fn is_path_inside_folder(file_path: &str, folder_path: &str) -> bool {
+    let normalized_file_path = normalize_path_for_comparison(file_path);
+    let normalized_folder_path = normalize_path_for_comparison(folder_path);
+
+    normalized_file_path == normalized_folder_path
+        || normalized_file_path.starts_with(&format!("{normalized_folder_path}\\"))
 }
 
 impl SqliteRepository {
@@ -132,6 +202,20 @@ CREATE TABLE IF NOT EXISTS assets (
 
 CREATE INDEX IF NOT EXISTS idx_assets_kind_parent_path ON assets(kind, parent_path);
 CREATE INDEX IF NOT EXISTS idx_assets_kind_file_name ON assets(kind, file_name);
+
+CREATE TABLE IF NOT EXISTS document_texts (
+  asset_id TEXT PRIMARY KEY,
+  file_path TEXT NOT NULL UNIQUE,
+  extracted_text TEXT NOT NULL,
+  extracted_at TEXT NOT NULL,
+  source_modified_at TEXT,
+  source_size INTEGER,
+  status TEXT NOT NULL CHECK (status IN ('ready', 'failed', 'unsupported')),
+  error_message TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_document_texts_file_path ON document_texts(file_path);
+CREATE INDEX IF NOT EXISTS idx_document_texts_status ON document_texts(status);
 
 CREATE TABLE IF NOT EXISTS parts (
   id TEXT PRIMARY KEY,
@@ -381,6 +465,248 @@ ORDER BY modified_at DESC, file_name ASC
             .map_err(|error| format!("SQLite assets行を変換できませんでした: {error}"))
     }
 
+    pub fn get_document_text(&self, file_path: &str) -> Result<Option<DocumentTextRecord>, String> {
+        let connection = self.connection()?;
+        connection
+            .query_row(
+                r#"
+SELECT asset_id, file_path, extracted_text, extracted_at, source_modified_at, source_size, status, error_message
+FROM document_texts
+WHERE file_path = ?1
+                "#,
+                params![file_path],
+                document_text_from_row,
+            )
+            .optional()
+            .map_err(|error| format!("SQLite document_textsを読み込めませんでした: {error}"))
+    }
+
+    pub fn list_document_texts(&self) -> Result<Vec<DocumentTextRecord>, String> {
+        let connection = self.connection()?;
+        Self::list_document_texts_from_connection(&connection)
+    }
+
+    pub fn extract_document_text(
+        &self,
+        asset: &AssetRecord,
+        extracted_at: &str,
+    ) -> Result<DocumentTextRecord, String> {
+        if let Some(existing) = self.get_document_text(&asset.file_path)? {
+            if should_reuse_document_text(&existing, asset) {
+                return Ok(existing);
+            }
+        }
+
+        let record = build_document_text_record(asset, extracted_at);
+        self.upsert_document_text(&record)?;
+        Ok(record)
+    }
+
+    pub fn refresh_document_texts_all(
+        &self,
+        assets: &[AssetRecord],
+        extracted_at: &str,
+    ) -> Result<Vec<DocumentTextRecord>, String> {
+        let mut connection = self.connection()?;
+        let existing_by_file_path = Self::list_document_texts_from_connection(&connection)?
+            .into_iter()
+            .map(|record| (record.file_path.clone(), record))
+            .collect::<HashMap<_, _>>();
+        let records = assets
+            .iter()
+            .map(|asset| {
+                existing_by_file_path
+                    .get(&asset.file_path)
+                    .filter(|existing| should_reuse_document_text(existing, asset))
+                    .cloned()
+                    .unwrap_or_else(|| build_document_text_record(asset, extracted_at))
+            })
+            .collect::<Vec<_>>();
+        let transaction = connection
+            .transaction()
+            .map_err(|error| format!("SQLite document_texts更新を開始できませんでした: {error}"))?;
+        transaction
+            .execute("DELETE FROM document_texts", [])
+            .map_err(|error| format!("SQLite document_textsを置き換えできませんでした: {error}"))?;
+        Self::insert_document_texts(&transaction, &records)?;
+        transaction
+            .commit()
+            .map_err(|error| format!("SQLite document_texts更新を確定できませんでした: {error}"))?;
+
+        Ok(records)
+    }
+
+    pub fn refresh_document_texts_for_folders(
+        &self,
+        folder_paths: &[String],
+        assets: &[AssetRecord],
+        extracted_at: &str,
+    ) -> Result<Vec<DocumentTextRecord>, String> {
+        if folder_paths.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let mut connection = self.connection()?;
+        let existing_by_file_path = Self::list_document_texts_from_connection(&connection)?
+            .into_iter()
+            .map(|record| (record.file_path.clone(), record))
+            .collect::<HashMap<_, _>>();
+        let target_existing_file_paths = existing_by_file_path
+            .keys()
+            .filter(|file_path| {
+                folder_paths
+                    .iter()
+                    .any(|folder_path| is_path_inside_folder(file_path, folder_path))
+            })
+            .cloned()
+            .collect::<Vec<_>>();
+        let records = assets
+            .iter()
+            .filter(|asset| {
+                folder_paths
+                    .iter()
+                    .any(|folder_path| is_path_inside_folder(&asset.file_path, folder_path))
+            })
+            .map(|asset| {
+                existing_by_file_path
+                    .get(&asset.file_path)
+                    .filter(|existing| should_reuse_document_text(existing, asset))
+                    .cloned()
+                    .unwrap_or_else(|| build_document_text_record(asset, extracted_at))
+            })
+            .collect::<Vec<_>>();
+        let transaction = connection
+            .transaction()
+            .map_err(|error| format!("SQLite document_texts更新を開始できませんでした: {error}"))?;
+
+        {
+            let mut delete_statement = transaction
+                .prepare("DELETE FROM document_texts WHERE file_path = ?1")
+                .map_err(|error| {
+                    format!("SQLite document_texts削除クエリを準備できませんでした: {error}")
+                })?;
+
+            for file_path in target_existing_file_paths {
+                delete_statement
+                    .execute(params![file_path])
+                    .map_err(|error| {
+                        format!("SQLite document_textsを部分削除できませんでした: {error}")
+                    })?;
+            }
+        }
+
+        Self::insert_document_texts(&transaction, &records)?;
+        transaction
+            .commit()
+            .map_err(|error| format!("SQLite document_texts更新を確定できませんでした: {error}"))?;
+
+        Ok(records)
+    }
+
+    fn upsert_document_text(&self, record: &DocumentTextRecord) -> Result<(), String> {
+        let connection = self.connection()?;
+        connection
+            .execute(
+                r#"
+INSERT INTO document_texts(
+  asset_id,
+  file_path,
+  extracted_text,
+  extracted_at,
+  source_modified_at,
+  source_size,
+  status,
+  error_message
+)
+VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+ON CONFLICT(file_path) DO UPDATE SET
+  asset_id = excluded.asset_id,
+  extracted_text = excluded.extracted_text,
+  extracted_at = excluded.extracted_at,
+  source_modified_at = excluded.source_modified_at,
+  source_size = excluded.source_size,
+  status = excluded.status,
+  error_message = excluded.error_message
+                "#,
+                params![
+                    record.asset_id,
+                    record.file_path,
+                    record.extracted_text,
+                    record.extracted_at,
+                    record.source_modified_at,
+                    record.source_size,
+                    record.status.as_str(),
+                    record.error_message,
+                ],
+            )
+            .map_err(|error| format!("SQLite document_textを保存できませんでした: {error}"))?;
+        Ok(())
+    }
+
+    fn list_document_texts_from_connection(
+        connection: &Connection,
+    ) -> Result<Vec<DocumentTextRecord>, String> {
+        let mut statement = connection
+            .prepare(
+                r#"
+SELECT asset_id, file_path, extracted_text, extracted_at, source_modified_at, source_size, status, error_message
+FROM document_texts
+ORDER BY extracted_at DESC, file_path ASC
+                "#,
+            )
+            .map_err(|error| {
+                format!("SQLite document_textsクエリを準備できませんでした: {error}")
+            })?;
+        let rows = statement
+            .query_map([], document_text_from_row)
+            .map_err(|error| format!("SQLite document_textsを読み込めませんでした: {error}"))?;
+
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(|error| format!("SQLite document_texts行を変換できませんでした: {error}"))
+    }
+
+    fn insert_document_texts(
+        connection: &Connection,
+        records: &[DocumentTextRecord],
+    ) -> Result<(), String> {
+        let mut statement = connection
+            .prepare(
+                r#"
+INSERT INTO document_texts(
+  asset_id,
+  file_path,
+  extracted_text,
+  extracted_at,
+  source_modified_at,
+  source_size,
+  status,
+  error_message
+)
+VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+                "#,
+            )
+            .map_err(|error| {
+                format!("SQLite document_texts保存クエリを準備できませんでした: {error}")
+            })?;
+
+        for record in records {
+            statement
+                .execute(params![
+                    record.asset_id,
+                    record.file_path,
+                    record.extracted_text,
+                    record.extracted_at,
+                    record.source_modified_at,
+                    record.source_size,
+                    record.status.as_str(),
+                    record.error_message,
+                ])
+                .map_err(|error| format!("SQLite document_textを保存できませんでした: {error}"))?;
+        }
+
+        Ok(())
+    }
+
     pub fn save_part(&self, part: &PartRecord) -> Result<(), String> {
         let connection = self.connection()?;
         connection
@@ -562,6 +888,50 @@ ON CONFLICT(material_set_id, folder_id) DO NOTHING
             .map_err(|error| {
                 format!("SQLite material_set_foldersを保存できませんでした: {error}")
             })?;
+        Ok(())
+    }
+
+    pub fn replace_material_set_folders(
+        &self,
+        material_set_id: &str,
+        folder_ids: &[String],
+    ) -> Result<(), String> {
+        let mut connection = self.connection()?;
+        let transaction = connection
+            .transaction()
+            .map_err(|error| format!("SQLite material_set_folders更新を開始できませんでした: {error}"))?;
+        transaction
+            .execute(
+                "DELETE FROM material_set_folders WHERE material_set_id = ?1",
+                params![material_set_id],
+            )
+            .map_err(|error| format!("SQLite material_set_foldersを削除できませんでした: {error}"))?;
+
+        {
+            let mut statement = transaction
+                .prepare(
+                    r#"
+INSERT INTO material_set_folders(material_set_id, folder_id)
+VALUES (?1, ?2)
+ON CONFLICT(material_set_id, folder_id) DO NOTHING
+                    "#,
+                )
+                .map_err(|error| {
+                    format!("SQLite material_set_folders保存クエリを準備できませんでした: {error}")
+                })?;
+
+            for folder_id in folder_ids {
+                statement
+                    .execute(params![material_set_id, folder_id])
+                    .map_err(|error| {
+                        format!("SQLite material_set_foldersを保存できませんでした: {error}")
+                    })?;
+            }
+        }
+
+        transaction
+            .commit()
+            .map_err(|error| format!("SQLite material_set_folders更新を確定できませんでした: {error}"))?;
         Ok(())
     }
 

@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const sampleImage = {
@@ -34,6 +34,14 @@ const sampleDocument = {
   kind: "document"
 };
 
+const sampleDocxDocument = {
+  ...sampleDocument,
+  id: "C:\\BioDocs\\cell-respiration.docx",
+  fileName: "cell-respiration.docx",
+  filePath: "C:\\BioDocs\\cell-respiration.docx",
+  extension: ".docx"
+};
+
 const commonDocument = {
   ...sampleDocument,
   id: "C:\\CommonDocs\\exam.pdf",
@@ -41,6 +49,40 @@ const commonDocument = {
   filePath: "C:\\CommonDocs\\exam.pdf",
   parentPath: "C:\\CommonDocs",
   parentFolderName: "CommonDocs"
+};
+
+const commonDocxDocument = {
+  ...sampleDocxDocument,
+  id: "C:\\CommonDocs\\common-lesson.docx",
+  fileName: "common-lesson.docx",
+  filePath: "C:\\CommonDocs\\common-lesson.docx",
+  parentPath: "C:\\CommonDocs",
+  parentFolderName: "CommonDocs"
+};
+
+const sampleDocumentText = {
+  assetId: sampleDocxDocument.id,
+  filePath: sampleDocxDocument.filePath,
+  extractedText: "細胞呼吸では、グルコースが分解され、ATPが合成されます。",
+  extractedAt: "2026-06-14T01:00:00.000Z",
+  sourceModifiedAt: sampleDocxDocument.modifiedAt,
+  sourceSize: sampleDocxDocument.size,
+  status: "ready",
+  errorMessage: null
+};
+
+const failedDocumentText = {
+  ...sampleDocumentText,
+  extractedText: "",
+  status: "failed",
+  errorMessage: "docx zipを読み込めませんでした"
+};
+
+const sampleDocxImage = {
+  id: "word/media/image1.png",
+  fileName: "image1.png",
+  mediaPath: "word/media/image1.png",
+  previewFilePath: "C:\\Temp\\sebastian-docx-media\\image1.png"
 };
 
 const bioMaterialSet = {
@@ -60,9 +102,64 @@ const importSqliteApp = async (invoke: ReturnType<typeof vi.fn>) => {
     invoke,
     isTauri: vi.fn(() => true)
   }));
+  vi.doMock("@tauri-apps/plugin-clipboard-manager", () => ({
+    writeText: vi.fn(() => Promise.reject(new Error("clipboard plugin unavailable in test")))
+  }));
 
   return import("./App");
 };
+
+const setupDocumentPreviewInvoke = (
+  documentTextRecords: unknown[],
+  docxImages: unknown[] = []
+): ReturnType<typeof vi.fn> =>
+  vi.fn((command: string, args?: { kind?: string }) => {
+    if (command === "sqlite_get_app_meta") {
+      return Promise.resolve("2026-06-14T00:00:00.000Z");
+    }
+
+    if (command === "sqlite_list_asset_folders" && args?.kind === "document") {
+      return Promise.resolve([
+        {
+          id: "document:C:\\BioDocs",
+          kind: "document",
+          path: "C:\\BioDocs",
+          addedAt: "2026-06-12T00:00:00.000Z",
+          updatedAt: "2026-06-12T00:00:00.000Z"
+        }
+      ]);
+    }
+
+    if (command === "sqlite_list_asset_folders") {
+      return Promise.resolve([]);
+    }
+
+    if (command === "sqlite_list_assets") {
+      return Promise.resolve(args?.kind === "document" ? [sampleDocxDocument] : []);
+    }
+
+    if (command === "sqlite_list_document_texts") {
+      return Promise.resolve(documentTextRecords);
+    }
+
+    if (command === "list_docx_images") {
+      return Promise.resolve(docxImages);
+    }
+
+    if (command === "copy_docx_image_to_clipboard" || command === "open_document_file") {
+      return Promise.resolve(undefined);
+    }
+
+    if (command === "sqlite_list_parts" || command === "sqlite_list_material_sets") {
+      return Promise.resolve([]);
+    }
+
+    if (command === "sqlite_get_setting") {
+      return Promise.resolve(null);
+    }
+
+    return Promise.resolve(undefined);
+  });
 
 describe("App SQLite asset loading", () => {
   beforeEach(() => {
@@ -72,6 +169,152 @@ describe("App SQLite asset loading", () => {
   afterEach(() => {
     cleanup();
     vi.doUnmock("@tauri-apps/api/core");
+    vi.doUnmock("@tauri-apps/plugin-clipboard-manager");
+  });
+
+  it("shows extracted docx body text in the document preview without exposing the full path", async () => {
+    const invoke = setupDocumentPreviewInvoke([sampleDocumentText]);
+    const { default: App } = await importSqliteApp(invoke);
+
+    render(<App />);
+    fireEvent.change(screen.getByRole("combobox", { name: "検索対象" }), { target: { value: "documents" } });
+
+    const preview = screen.getByRole("heading", { name: "プレビュー" }).closest("section");
+    if (!(preview instanceof HTMLElement)) {
+      throw new Error("preview section should exist");
+    }
+
+    expect(await within(preview).findByRole("heading", { name: "cell-respiration.docx" })).toBeInTheDocument();
+    expect(within(preview).getByText("BioDocs")).toBeInTheDocument();
+    expect(within(preview).getByText(".docx")).toBeInTheDocument();
+    expect(within(preview).getByText("本文抽出済み")).toBeInTheDocument();
+    const docxBodyPreview = within(preview).getByText("細胞呼吸では、グルコースが分解され、ATPが合成されます。");
+    expect(docxBodyPreview).toBeInTheDocument();
+    expect(docxBodyPreview).toHaveClass("bodyPreview", "docxBodyPreview");
+    expect(within(preview).queryByText("C:\\BioDocs\\cell-respiration.docx")).not.toBeInTheDocument();
+  });
+
+  it("copies extracted docx body text from the preview", async () => {
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: {
+        writeText: vi.fn().mockResolvedValue(undefined)
+      }
+    });
+    const invoke = setupDocumentPreviewInvoke([sampleDocumentText]);
+    const { default: App } = await importSqliteApp(invoke);
+
+    render(<App />);
+    fireEvent.change(screen.getByRole("combobox", { name: "検索対象" }), { target: { value: "documents" } });
+    await screen.findByText("本文抽出済み");
+
+    fireEvent.click(screen.getByRole("button", { name: "本文をコピー" }));
+
+    await waitFor(() =>
+      expect(navigator.clipboard.writeText).toHaveBeenCalledWith(sampleDocumentText.extractedText)
+    );
+  });
+
+  it("does not crash or enable body copy for an unindexed docx", async () => {
+    const invoke = setupDocumentPreviewInvoke([]);
+    const { default: App } = await importSqliteApp(invoke);
+
+    render(<App />);
+    fireEvent.change(screen.getByRole("combobox", { name: "検索対象" }), { target: { value: "documents" } });
+
+    expect(await screen.findByText("本文未索引")).toBeInTheDocument();
+    expect(screen.getByText("docx本文はまだ索引されていません。再読込してください。")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "本文をコピー" })).toBeDisabled();
+  });
+
+  it("does not crash or enable body copy for a failed docx extraction", async () => {
+    const invoke = setupDocumentPreviewInvoke([failedDocumentText]);
+    const { default: App } = await importSqliteApp(invoke);
+
+    render(<App />);
+    fireEvent.change(screen.getByRole("combobox", { name: "検索対象" }), { target: { value: "documents" } });
+
+    expect(await screen.findByText("本文抽出失敗")).toBeInTheDocument();
+    expect(screen.getByText("docx zipを読み込めませんでした")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "本文をコピー" })).toBeDisabled();
+  });
+
+  it("shows docx images and copies a selected docx image through the OS clipboard command", async () => {
+    const invoke = setupDocumentPreviewInvoke([sampleDocumentText], [sampleDocxImage]);
+    const { default: App } = await importSqliteApp(invoke);
+
+    render(<App />);
+    fireEvent.change(screen.getByRole("combobox", { name: "検索対象" }), { target: { value: "documents" } });
+
+    expect(await screen.findByRole("img", { name: "image1.png" })).toHaveAttribute(
+      "src",
+      "asset://C:\\Temp\\sebastian-docx-media\\image1.png"
+    );
+    const docxBodyPreview = screen.getByText("細胞呼吸では、グルコースが分解され、ATPが合成されます。");
+    const docxImageList = screen.getByRole("img", { name: "image1.png" }).closest(".docxImageList");
+    expect(docxBodyPreview).toHaveClass("docxBodyPreview");
+    expect(docxImageList).toBeInstanceOf(HTMLElement);
+    expect(docxImageList).not.toBe(docxBodyPreview);
+
+    fireEvent.click(screen.getByRole("button", { name: "画像をコピー: image1.png" }));
+
+    await waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith("copy_docx_image_to_clipboard", {
+        filePath: sampleDocxDocument.filePath,
+        mediaPath: "word/media/image1.png"
+      })
+    );
+  });
+
+  it("keeps the external-app document preview for PDF selections", async () => {
+    const invoke = vi.fn((command: string, args?: { kind?: string }) => {
+      if (command === "sqlite_get_app_meta") {
+        return Promise.resolve("2026-06-14T00:00:00.000Z");
+      }
+
+      if (command === "sqlite_list_asset_folders" && args?.kind === "document") {
+        return Promise.resolve([
+          {
+            id: "document:C:\\BioDocs",
+            kind: "document",
+            path: "C:\\BioDocs",
+            addedAt: "2026-06-12T00:00:00.000Z",
+            updatedAt: "2026-06-12T00:00:00.000Z"
+          }
+        ]);
+      }
+
+      if (command === "sqlite_list_asset_folders") {
+        return Promise.resolve([]);
+      }
+
+      if (command === "sqlite_list_assets") {
+        return Promise.resolve(args?.kind === "document" ? [sampleDocument] : []);
+      }
+
+      if (command === "sqlite_list_document_texts") {
+        return Promise.resolve([]);
+      }
+
+      if (command === "sqlite_list_parts" || command === "sqlite_list_material_sets") {
+        return Promise.resolve([]);
+      }
+
+      if (command === "sqlite_get_setting") {
+        return Promise.resolve(null);
+      }
+
+      return Promise.resolve(undefined);
+    });
+    const { default: App } = await importSqliteApp(invoke);
+
+    render(<App />);
+    fireEvent.change(screen.getByRole("combobox", { name: "検索対象" }), { target: { value: "documents" } });
+
+    expect(await screen.findByText("PDFは外部アプリで開いて確認できます。")).toBeInTheDocument();
+    expect(screen.getByText("PDFは外部アプリで開いて確認できます。")).not.toHaveClass("docxBodyPreview");
+    expect(screen.queryByText("本文未索引")).not.toBeInTheDocument();
+    expect(screen.queryByText("docx内画像")).not.toBeInTheDocument();
   });
 
   it("does not scan registered image folders during normal startup and explains that assets are not indexed yet", async () => {
@@ -97,6 +340,10 @@ describe("App SQLite asset loading", () => {
       }
 
       if (command === "sqlite_list_assets") {
+        return Promise.resolve([]);
+      }
+
+      if (command === "sqlite_list_document_texts") {
         return Promise.resolve([]);
       }
 
@@ -149,6 +396,10 @@ describe("App SQLite asset loading", () => {
       }
 
       if (command === "sqlite_list_assets") {
+        return Promise.resolve([]);
+      }
+
+      if (command === "sqlite_list_document_texts") {
         return Promise.resolve([]);
       }
 
@@ -243,6 +494,10 @@ describe("App SQLite asset loading", () => {
         return Promise.resolve([sampleImage, commonImage]);
       }
 
+      if (command === "sqlite_list_document_texts") {
+        return Promise.resolve([]);
+      }
+
       if (command === "scan_image_folder") {
         return Promise.resolve(args?.folderPath === "C:\\BioImages" ? [sampleImage] : [commonImage]);
       }
@@ -325,8 +580,16 @@ describe("App SQLite asset loading", () => {
         return Promise.resolve(args?.kind === "document" ? [sampleDocument, commonDocument] : []);
       }
 
+      if (command === "sqlite_list_document_texts") {
+        return Promise.resolve([]);
+      }
+
       if (command === "scan_document_folder") {
-        return Promise.resolve(args?.folderPath === "C:\\BioDocs" ? [sampleDocument] : [commonDocument]);
+        return Promise.resolve(args?.folderPath === "C:\\BioDocs" ? [sampleDocxDocument] : [commonDocxDocument]);
+      }
+
+      if (command === "sqlite_refresh_document_texts_for_folders") {
+        return Promise.resolve([sampleDocumentText]);
       }
 
       if (command === "sqlite_list_parts") {
@@ -347,5 +610,442 @@ describe("App SQLite asset loading", () => {
     expect(invoke.mock.calls.some(([command, args]) =>
       command === "scan_document_folder" && args?.folderPath === "C:\\CommonDocs"
     )).toBe(false);
+    await waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith("sqlite_refresh_document_texts_for_folders", {
+        folderPaths: ["C:\\BioDocs"],
+        assets: [sampleDocxDocument],
+        extractedAt: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T/)
+      })
+    );
+    expect(invoke.mock.calls.some(([command]) => command === "sqlite_refresh_document_texts")).toBe(false);
+    expect(invoke.mock.calls.some(([command]) => command === "sqlite_extract_document_text")).toBe(false);
+  });
+
+  it("scans all registered document folders and refreshes all document texts when all material sets are selected", async () => {
+    const invoke = vi.fn((command: string, args?: { kind?: string; folderPath?: string }) => {
+      if (command === "sqlite_get_app_meta") {
+        return Promise.resolve("2026-06-14T00:00:00.000Z");
+      }
+
+      if (command === "sqlite_list_asset_folders" && args?.kind === "document") {
+        return Promise.resolve([
+          {
+            id: "document:C:\\BioDocs",
+            kind: "document",
+            path: "C:\\BioDocs",
+            addedAt: "2026-06-12T00:00:00.000Z",
+            updatedAt: "2026-06-12T00:00:00.000Z"
+          },
+          {
+            id: "document:C:\\CommonDocs",
+            kind: "document",
+            path: "C:\\CommonDocs",
+            addedAt: "2026-06-12T00:00:00.000Z",
+            updatedAt: "2026-06-12T00:00:00.000Z"
+          }
+        ]);
+      }
+
+      if (command === "sqlite_list_asset_folders") {
+        return Promise.resolve([]);
+      }
+
+      if (command === "sqlite_list_assets") {
+        return Promise.resolve([]);
+      }
+
+      if (command === "sqlite_list_document_texts") {
+        return Promise.resolve([]);
+      }
+
+      if (command === "scan_document_folder") {
+        return Promise.resolve(args?.folderPath === "C:\\BioDocs" ? [sampleDocxDocument] : [commonDocxDocument]);
+      }
+
+      if (command === "sqlite_refresh_document_texts") {
+        return Promise.resolve([sampleDocumentText]);
+      }
+
+      if (command === "sqlite_list_parts" || command === "sqlite_list_material_sets") {
+        return Promise.resolve([]);
+      }
+
+      if (command === "sqlite_get_setting") {
+        return Promise.resolve(null);
+      }
+
+      return Promise.resolve(undefined);
+    });
+    const { default: App } = await importSqliteApp(invoke);
+
+    render(<App />);
+    fireEvent.change(screen.getByRole("combobox", { name: "検索対象" }), { target: { value: "documents" } });
+    await screen.findByText("候補はまだ索引されていません。再読込してください。");
+
+    fireEvent.click(screen.getByRole("button", { name: "再読込" }));
+
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith("scan_document_folder", { folderPath: "C:\\BioDocs" }));
+    expect(invoke).toHaveBeenCalledWith("scan_document_folder", { folderPath: "C:\\CommonDocs" });
+    await waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith("sqlite_refresh_document_texts", {
+        assets: [sampleDocxDocument, commonDocxDocument],
+        extractedAt: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T/)
+      })
+    );
+    expect(invoke.mock.calls.some(([command]) => command === "sqlite_refresh_document_texts_for_folders")).toBe(false);
+    expect(invoke.mock.calls.some(([command]) => command === "sqlite_extract_document_text")).toBe(false);
+  });
+
+  it("searches stored docx body text during normal document search without scanning folders", async () => {
+    const invoke = vi.fn((command: string, args?: { kind?: string }) => {
+      if (command === "sqlite_get_app_meta") {
+        return Promise.resolve("2026-06-14T00:00:00.000Z");
+      }
+
+      if (command === "sqlite_list_asset_folders" && args?.kind === "document") {
+        return Promise.resolve([
+          {
+            id: "document:C:\\BioDocs",
+            kind: "document",
+            path: "C:\\BioDocs",
+            addedAt: "2026-06-12T00:00:00.000Z",
+            updatedAt: "2026-06-12T00:00:00.000Z"
+          }
+        ]);
+      }
+
+      if (command === "sqlite_list_asset_folders") {
+        return Promise.resolve([]);
+      }
+
+      if (command === "sqlite_list_assets") {
+        return Promise.resolve(args?.kind === "document" ? [sampleDocxDocument] : []);
+      }
+
+      if (command === "sqlite_list_document_texts") {
+        return Promise.resolve([sampleDocumentText]);
+      }
+
+      if (command === "sqlite_list_parts" || command === "sqlite_list_material_sets") {
+        return Promise.resolve([]);
+      }
+
+      if (command === "sqlite_get_setting") {
+        return Promise.resolve(null);
+      }
+
+      return Promise.resolve(undefined);
+    });
+    const { default: App } = await importSqliteApp(invoke);
+
+    render(<App />);
+    fireEvent.change(screen.getByRole("combobox", { name: "検索対象" }), { target: { value: "documents" } });
+    fireEvent.change(screen.getByRole("textbox", { name: "候補検索" }), { target: { value: "グルコース" } });
+
+    expect(await screen.findByRole("button", { name: "文書候補: cell-respiration.docx" })).toBeInTheDocument();
+    expect(screen.getAllByText("細胞呼吸では、グルコースが分解され、ATPが合成されます。")).not.toHaveLength(0);
+    expect(invoke).toHaveBeenCalledWith("sqlite_list_document_texts");
+    expect(invoke.mock.calls.some(([command]) => command === "scan_document_folder")).toBe(false);
+  });
+
+  it("explains that docx body search needs reload when docx text is not indexed", async () => {
+    const invoke = vi.fn((command: string, args?: { kind?: string }) => {
+      if (command === "sqlite_get_app_meta") {
+        return Promise.resolve("2026-06-14T00:00:00.000Z");
+      }
+
+      if (command === "sqlite_list_asset_folders" && args?.kind === "document") {
+        return Promise.resolve([
+          {
+            id: "document:C:\\BioDocs",
+            kind: "document",
+            path: "C:\\BioDocs",
+            addedAt: "2026-06-12T00:00:00.000Z",
+            updatedAt: "2026-06-12T00:00:00.000Z"
+          }
+        ]);
+      }
+
+      if (command === "sqlite_list_asset_folders") {
+        return Promise.resolve([]);
+      }
+
+      if (command === "sqlite_list_assets") {
+        return Promise.resolve(args?.kind === "document" ? [sampleDocxDocument] : []);
+      }
+
+      if (command === "sqlite_list_document_texts") {
+        return Promise.resolve([]);
+      }
+
+      if (command === "sqlite_list_parts" || command === "sqlite_list_material_sets") {
+        return Promise.resolve([]);
+      }
+
+      if (command === "sqlite_get_setting") {
+        return Promise.resolve(null);
+      }
+
+      return Promise.resolve(undefined);
+    });
+    const { default: App } = await importSqliteApp(invoke);
+
+    render(<App />);
+    fireEvent.change(screen.getByRole("combobox", { name: "検索対象" }), { target: { value: "documents" } });
+    fireEvent.change(screen.getByRole("textbox", { name: "候補検索" }), { target: { value: "グルコース" } });
+
+    expect(await screen.findByText("docx本文はまだ索引されていません。再読込してください。")).toBeInTheDocument();
+  });
+
+  it("limits docx body search to documents linked to the selected material set", async () => {
+    const invoke = vi.fn((command: string, args?: { key?: string; kind?: string; materialSetId?: string }) => {
+      if (command === "sqlite_get_app_meta") {
+        return Promise.resolve("2026-06-14T00:00:00.000Z");
+      }
+
+      if (command === "sqlite_get_setting") {
+        return Promise.resolve(args?.key === "sebastian.materialSets.lastSelectedId" ? "set-bio" : null);
+      }
+
+      if (command === "sqlite_list_material_sets") {
+        return Promise.resolve([bioMaterialSet]);
+      }
+
+      if (command === "sqlite_list_material_set_folders") {
+        return Promise.resolve(args?.materialSetId === "set-bio"
+          ? [
+              {
+                id: "document:C:\\BioDocs",
+                kind: "document",
+                path: "C:\\BioDocs",
+                addedAt: "2026-06-12T00:00:00.000Z",
+                updatedAt: "2026-06-12T00:00:00.000Z"
+              }
+            ]
+          : []);
+      }
+
+      if (command === "sqlite_list_material_set_part_ids") {
+        return Promise.resolve([]);
+      }
+
+      if (command === "sqlite_list_asset_folders" && args?.kind === "document") {
+        return Promise.resolve([
+          {
+            id: "document:C:\\BioDocs",
+            kind: "document",
+            path: "C:\\BioDocs",
+            addedAt: "2026-06-12T00:00:00.000Z",
+            updatedAt: "2026-06-12T00:00:00.000Z"
+          },
+          {
+            id: "document:C:\\CommonDocs",
+            kind: "document",
+            path: "C:\\CommonDocs",
+            addedAt: "2026-06-12T00:00:00.000Z",
+            updatedAt: "2026-06-12T00:00:00.000Z"
+          }
+        ]);
+      }
+
+      if (command === "sqlite_list_asset_folders") {
+        return Promise.resolve([]);
+      }
+
+      if (command === "sqlite_list_assets") {
+        return Promise.resolve(args?.kind === "document" ? [sampleDocxDocument, commonDocxDocument] : []);
+      }
+
+      if (command === "sqlite_list_document_texts") {
+        return Promise.resolve([
+          sampleDocumentText,
+          {
+            ...sampleDocumentText,
+            assetId: commonDocxDocument.id,
+            filePath: commonDocxDocument.filePath,
+            extractedText: "共通資料にもグルコースという語があります。"
+          }
+        ]);
+      }
+
+      if (command === "sqlite_list_parts") {
+        return Promise.resolve([]);
+      }
+
+      return Promise.resolve(undefined);
+    });
+    const { default: App } = await importSqliteApp(invoke);
+
+    render(<App />);
+    await waitFor(() => expect(screen.getByRole("combobox", { name: "教材セット" })).toHaveValue("set-bio"));
+    fireEvent.change(screen.getByRole("combobox", { name: "検索対象" }), { target: { value: "documents" } });
+    fireEvent.change(screen.getByRole("textbox", { name: "候補検索" }), { target: { value: "グルコース" } });
+
+    expect(await screen.findByRole("button", { name: "文書候補: cell-respiration.docx" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "文書候補: common-lesson.docx" })).not.toBeInTheDocument();
+  });
+
+  it("replaces selected material set folder links through SQLite when a material folder is chosen", async () => {
+    const biologyFolder = {
+      id: "image:C:\\BioDocs",
+      kind: "image",
+      path: "C:\\BioDocs",
+      addedAt: "2026-06-12T00:00:00.000Z",
+      updatedAt: "2026-06-12T00:00:00.000Z"
+    };
+    const biologyDocumentFolder = {
+      ...biologyFolder,
+      id: "document:C:\\BioDocs",
+      kind: "document"
+    };
+    const chemistryFolder = {
+      id: "image:C:\\Chemistry",
+      kind: "image",
+      path: "C:\\Chemistry",
+      addedAt: "2026-06-15T00:00:00.000Z",
+      updatedAt: "2026-06-15T00:00:00.000Z"
+    };
+    const chemistryDocumentFolder = {
+      ...chemistryFolder,
+      id: "document:C:\\Chemistry",
+      kind: "document"
+    };
+    const chemistryImage = {
+      ...commonImage,
+      id: "C:\\Chemistry\\molecule.jpg",
+      fileName: "molecule.jpg",
+      filePath: "C:\\Chemistry\\molecule.jpg",
+      parentPath: "C:\\Chemistry",
+      parentFolderName: "Chemistry"
+    };
+    const chemistryDocument = {
+      ...commonDocument,
+      id: "C:\\Chemistry\\stoichiometry.pdf",
+      fileName: "stoichiometry.pdf",
+      filePath: "C:\\Chemistry\\stoichiometry.pdf",
+      parentPath: "C:\\Chemistry",
+      parentFolderName: "Chemistry"
+    };
+    let imageFolders = [biologyFolder];
+    let documentFolders = [biologyDocumentFolder];
+    let materialSetFolders = [biologyFolder, biologyDocumentFolder];
+    let imageAssets = [sampleImage];
+    let documentAssets = [sampleDocument];
+    const invoke = vi.fn(
+      (
+        command: string,
+        args?: {
+          key?: string;
+          kind?: string;
+          materialSetId?: string;
+          folderId?: string;
+          folderIds?: string[];
+          folderPath?: string;
+          path?: string;
+        }
+      ) => {
+        if (command === "sqlite_get_app_meta") {
+          return Promise.resolve("2026-06-14T00:00:00.000Z");
+        }
+
+        if (command === "sqlite_get_setting") {
+          return Promise.resolve(args?.key === "sebastian.materialSets.lastSelectedId" ? "set-bio" : null);
+        }
+
+        if (command === "sqlite_list_material_sets") {
+          return Promise.resolve([bioMaterialSet]);
+        }
+
+        if (command === "sqlite_list_material_set_folders") {
+          return Promise.resolve(args?.materialSetId === "set-bio" ? materialSetFolders : []);
+        }
+
+        if (command === "sqlite_list_material_set_part_ids") {
+          return Promise.resolve(["part-1"]);
+        }
+
+        if (command === "sqlite_list_asset_folders" && args?.kind === "image") {
+          return Promise.resolve(imageFolders);
+        }
+
+        if (command === "sqlite_list_asset_folders" && args?.kind === "document") {
+          return Promise.resolve(documentFolders);
+        }
+
+        if (command === "sqlite_list_assets" && args?.kind === "image") {
+          return Promise.resolve(imageAssets);
+        }
+
+        if (command === "sqlite_list_assets" && args?.kind === "document") {
+          return Promise.resolve(documentAssets);
+        }
+
+        if (command === "sqlite_list_document_texts" || command === "sqlite_refresh_document_texts_for_folders") {
+          return Promise.resolve([]);
+        }
+
+        if (command === "sqlite_list_parts") {
+          return Promise.resolve([]);
+        }
+
+        if (command === "select_image_folder") {
+          return Promise.resolve("C:\\Chemistry");
+        }
+
+        if (command === "scan_image_folder") {
+          return Promise.resolve(args?.folderPath === "C:\\Chemistry" ? [chemistryImage] : []);
+        }
+
+        if (command === "scan_document_folder") {
+          return Promise.resolve(args?.folderPath === "C:\\Chemistry" ? [chemistryDocument] : []);
+        }
+
+        if (command === "sqlite_upsert_asset_folder") {
+          if (args?.kind === "image") {
+            imageFolders = [biologyFolder, chemistryFolder];
+          }
+          if (args?.kind === "document") {
+            documentFolders = [biologyDocumentFolder, chemistryDocumentFolder];
+          }
+          return Promise.resolve(undefined);
+        }
+
+        if (command === "sqlite_replace_assets") {
+          if (args?.kind === "image") {
+            imageAssets = [sampleImage, chemistryImage];
+          }
+          if (args?.kind === "document") {
+            documentAssets = [sampleDocument, chemistryDocument];
+          }
+          return Promise.resolve(undefined);
+        }
+
+        if (command === "sqlite_replace_material_set_folders") {
+          materialSetFolders = [chemistryFolder, chemistryDocumentFolder];
+          return Promise.resolve(undefined);
+        }
+
+        return Promise.resolve(undefined);
+      }
+    );
+    const { default: App } = await importSqliteApp(invoke);
+
+    render(<App />);
+    await waitFor(() => expect(screen.getByRole("combobox", { name: "教材セット" })).toHaveValue("set-bio"));
+
+    fireEvent.click(screen.getByRole("button", { name: "教材フォルダ" }));
+
+    await waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith("sqlite_replace_material_set_folders", {
+        materialSetId: "set-bio",
+        folderIds: ["image:C:\\Chemistry", "document:C:\\Chemistry"]
+      })
+    );
+    expect(await screen.findByRole("button", { name: "画像候補: molecule.jpg" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "画像候補: photo-a.jpg" })).not.toBeInTheDocument();
+    fireEvent.change(screen.getByRole("combobox", { name: "検索対象" }), { target: { value: "documents" } });
+    expect(await screen.findByRole("button", { name: "文書候補: stoichiometry.pdf" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "文書候補: photosynthesis.pdf" })).not.toBeInTheDocument();
+    expect(invoke).not.toHaveBeenCalledWith("sqlite_add_material_set_part", expect.anything());
   });
 });

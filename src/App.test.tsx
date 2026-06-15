@@ -143,10 +143,16 @@ describe("App", () => {
     expect(screen.getByRole("textbox", { name: "候補検索" })).toHaveClass("searchInput");
     expect(screen.getByRole("heading", { name: "プレビュー" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "コピー" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "画像フォルダ" })).toBeInTheDocument();
+    const reloadButton = screen.getByRole("button", { name: "再読込" });
+    expect(reloadButton).toHaveClass("iconOnlyButton");
+    expect(reloadButton).not.toHaveTextContent("再読込");
+    const materialFolderButton = screen.getByRole("button", { name: "教材フォルダ" });
+    expect(materialFolderButton).toHaveClass("iconOnlyButton");
+    expect(materialFolderButton).toHaveAttribute("title", "教材フォルダ");
+    expect(materialFolderButton).not.toHaveTextContent("教材フォルダ");
     expect(screen.queryByRole("button", { name: "本文をコピー" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "新規" })).not.toBeInTheDocument();
-    expect(screen.getByText("画像フォルダを追加してください。")).toBeInTheDocument();
+    expect(screen.getByText("教材フォルダを追加してください。")).toBeInTheDocument();
 
     expect(screen.queryAllByRole("button", { name: /候補:/ })).toHaveLength(0);
     expect(screen.queryByRole("heading", { name: "パーツ検索" })).not.toBeInTheDocument();
@@ -162,7 +168,7 @@ describe("App", () => {
         return Promise.resolve([]);
       }
 
-      if (command === "select_document_folder") {
+      if (command === "select_image_folder") {
         return Promise.resolve("C:\\Docs");
       }
 
@@ -181,10 +187,12 @@ describe("App", () => {
 
     fireEvent.change(screen.getByRole("combobox", { name: "検索対象" }), { target: { value: "documents" } });
 
-    expect(screen.getByRole("button", { name: "文書フォルダ" })).toBeInTheDocument();
-    expect(screen.getByText("文書フォルダを追加してください。")).toBeInTheDocument();
+    const materialFolderButton = screen.getByRole("button", { name: "教材フォルダ" });
+    expect(materialFolderButton).toHaveClass("iconOnlyButton");
+    expect(materialFolderButton).not.toHaveTextContent("教材フォルダ");
+    expect(screen.getByText("教材フォルダを追加してください。")).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("button", { name: "文書フォルダ" }));
+    fireEvent.click(screen.getByRole("button", { name: "教材フォルダ" }));
 
     expect(await screen.findByRole("button", { name: "文書候補: photosynthesis.pdf" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "文書候補: edo-print.docx" })).toBeInTheDocument();
@@ -204,6 +212,185 @@ describe("App", () => {
         filePath: "C:\\Docs\\Biology\\photosynthesis.pdf"
       })
     );
+  });
+
+  it("adds one material folder and indexes both images and documents from it", async () => {
+    const materialImage = {
+      ...sampleImage,
+      id: "C:\\Materials\\Biology\\cell.jpg",
+      fileName: "cell.jpg",
+      filePath: "C:\\Materials\\Biology\\cell.jpg",
+      parentPath: "C:\\Materials\\Biology",
+      parentFolderName: "Biology"
+    };
+    const materialDocument = {
+      ...samplePdfDocument,
+      id: "C:\\Materials\\Biology\\photosynthesis.pdf",
+      filePath: "C:\\Materials\\Biology\\photosynthesis.pdf",
+      parentPath: "C:\\Materials\\Biology",
+      parentFolderName: "Biology"
+    };
+    tauriCoreMock.invoke.mockImplementation((command: string, args?: { folderPath?: string }) => {
+      if (command === "select_image_folder") {
+        return Promise.resolve("C:\\Materials\\Biology");
+      }
+
+      if (command === "scan_image_folder") {
+        return Promise.resolve(args?.folderPath === "C:\\Materials\\Biology" ? [materialImage] : []);
+      }
+
+      if (command === "scan_document_folder") {
+        return Promise.resolve(args?.folderPath === "C:\\Materials\\Biology" ? [materialDocument] : []);
+      }
+
+      return Promise.resolve(null);
+    });
+
+    render(<App />);
+    await waitForInitialAppLoad();
+
+    fireEvent.click(screen.getByRole("button", { name: "教材フォルダ" }));
+
+    expect(await screen.findByRole("button", { name: "画像候補: cell.jpg" })).toBeInTheDocument();
+    fireEvent.change(screen.getByRole("combobox", { name: "検索対象" }), { target: { value: "documents" } });
+    expect(await screen.findByRole("button", { name: "文書候補: photosynthesis.pdf" })).toBeInTheDocument();
+    expect(tauriCoreMock.invoke).toHaveBeenCalledWith("scan_image_folder", { folderPath: "C:\\Materials\\Biology" });
+    expect(tauriCoreMock.invoke).toHaveBeenCalledWith("scan_document_folder", { folderPath: "C:\\Materials\\Biology" });
+  });
+
+  it("shows compact material folder controls and summaries in the material set editor", async () => {
+    tauriCoreMock.invoke.mockImplementation((command: string) => {
+      if (command === "select_image_folder") {
+        const selectCount = tauriCoreMock.invoke.mock.calls.filter(([calledCommand]) => calledCommand === command).length;
+        return Promise.resolve(selectCount === 1 ? "C:\\Materials\\Biology\\" : "/Users/teacher/Materials/Chemistry");
+      }
+
+      if (command === "scan_image_folder" || command === "scan_document_folder") {
+        return Promise.resolve([]);
+      }
+
+      return Promise.resolve(null);
+    });
+
+    render(<App />);
+    await waitForInitialAppLoad();
+
+    fireEvent.click(screen.getByRole("button", { name: "教材セット追加" }));
+    fireEvent.change(await screen.findByRole("textbox", { name: "教材セット名" }), { target: { value: "生物基礎" } });
+    fireEvent.click(screen.getByRole("button", { name: "教材セット保存" }));
+    await waitFor(() => expect(screen.queryByRole("textbox", { name: "教材セット名" })).not.toBeInTheDocument());
+
+    fireEvent.click(screen.getByRole("button", { name: "教材フォルダ" }));
+    await waitFor(() =>
+      expect(tauriCoreMock.invoke).toHaveBeenCalledWith("scan_image_folder", { folderPath: "C:\\Materials\\Biology\\" })
+    );
+    fireEvent.click(screen.getByRole("button", { name: "教材フォルダ" }));
+    await waitFor(() =>
+      expect(tauriCoreMock.invoke).toHaveBeenCalledWith("scan_image_folder", {
+        folderPath: "/Users/teacher/Materials/Chemistry"
+      })
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "教材セット編集" }));
+
+    const assignFolderButton = await screen.findByRole("button", { name: "教材フォルダ指定" });
+    expect(assignFolderButton).toHaveClass("iconOnlyButton");
+    expect(assignFolderButton).toHaveAttribute("title", "教材フォルダ指定");
+    expect(assignFolderButton).not.toHaveTextContent("教材フォルダ指定");
+    expect(screen.getByText("Chemistry")).toBeInTheDocument();
+    expect(screen.queryByText("Biology ほか1件")).not.toBeInTheDocument();
+    expect(screen.queryByText("C:\\Materials\\Biology\\")).not.toBeInTheDocument();
+    expect(screen.queryByText("/Users/teacher/Materials/Chemistry")).not.toBeInTheDocument();
+  });
+
+  it("replaces material folders while a material set is selected and keeps all-selection additions additive", async () => {
+    const biologyImage = {
+      ...sampleImage,
+      id: "C:\\Materials\\Biology\\cell.jpg",
+      fileName: "cell.jpg",
+      filePath: "C:\\Materials\\Biology\\cell.jpg",
+      parentPath: "C:\\Materials\\Biology",
+      parentFolderName: "Biology"
+    };
+    const chemistryImage = {
+      ...secondSampleImage,
+      id: "C:\\Materials\\Chemistry\\molecule.png",
+      fileName: "molecule.png",
+      filePath: "C:\\Materials\\Chemistry\\molecule.png",
+      parentPath: "C:\\Materials\\Chemistry",
+      parentFolderName: "Chemistry"
+    };
+    const biologyDocument = {
+      ...samplePdfDocument,
+      id: "C:\\Materials\\Biology\\photosynthesis.pdf",
+      filePath: "C:\\Materials\\Biology\\photosynthesis.pdf",
+      parentPath: "C:\\Materials\\Biology",
+      parentFolderName: "Biology"
+    };
+    const chemistryDocument = {
+      ...sampleDocxDocument,
+      id: "C:\\Materials\\Chemistry\\stoichiometry.docx",
+      fileName: "stoichiometry.docx",
+      filePath: "C:\\Materials\\Chemistry\\stoichiometry.docx",
+      parentPath: "C:\\Materials\\Chemistry",
+      parentFolderName: "Chemistry"
+    };
+    tauriCoreMock.invoke.mockImplementation((command: string, args?: { folderPath?: string }) => {
+      if (command === "select_image_folder") {
+        const selectCount = tauriCoreMock.invoke.mock.calls.filter(([calledCommand]) => calledCommand === command).length;
+        return Promise.resolve(selectCount === 1 ? "C:\\Materials\\Biology" : "C:\\Materials\\Chemistry");
+      }
+
+      if (command === "scan_image_folder") {
+        return Promise.resolve(args?.folderPath === "C:\\Materials\\Biology" ? [biologyImage] : [chemistryImage]);
+      }
+
+      if (command === "scan_document_folder") {
+        return Promise.resolve(args?.folderPath === "C:\\Materials\\Biology" ? [biologyDocument] : [chemistryDocument]);
+      }
+
+      return Promise.resolve(null);
+    });
+
+    render(<App />);
+    await waitForInitialAppLoad();
+
+    fireEvent.click(screen.getByRole("button", { name: "教材セット追加" }));
+    fireEvent.change(await screen.findByRole("textbox", { name: "教材セット名" }), { target: { value: "理科" } });
+    fireEvent.change(screen.getByRole("textbox", { name: "教材セットAGENT指示" }), {
+      target: { value: "中学生向けに説明する。" }
+    });
+    fireEvent.click(screen.getByRole("button", { name: "教材セット保存" }));
+    await waitFor(() => expect(screen.queryByRole("textbox", { name: "教材セット名" })).not.toBeInTheDocument());
+
+    fireEvent.click(screen.getByRole("button", { name: "教材フォルダ" }));
+    expect(await screen.findByRole("button", { name: "画像候補: cell.jpg" })).toBeInTheDocument();
+    fireEvent.change(screen.getByRole("combobox", { name: "検索対象" }), { target: { value: "documents" } });
+    expect(await screen.findByRole("button", { name: "文書候補: photosynthesis.pdf" })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "教材フォルダ" }));
+
+    expect(await screen.findByRole("button", { name: "文書候補: stoichiometry.docx" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "文書候補: photosynthesis.pdf" })).not.toBeInTheDocument();
+    fireEvent.change(screen.getByRole("combobox", { name: "検索対象" }), { target: { value: "images" } });
+    expect(await screen.findByRole("button", { name: "画像候補: molecule.png" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "画像候補: cell.jpg" })).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "教材セット編集" }));
+    const materialSetEditor = (await screen.findByRole("textbox", { name: "教材セットAGENT指示" })).closest(
+      ".materialSetEditor"
+    );
+    if (!(materialSetEditor instanceof HTMLElement)) {
+      throw new Error("Material set editor was not found");
+    }
+    expect(within(materialSetEditor).getByText("Chemistry")).toBeInTheDocument();
+    expect(screen.queryByText("Biology ほか1件")).not.toBeInTheDocument();
+    expect(screen.queryByText("C:\\Materials\\Chemistry")).not.toBeInTheDocument();
+    expect(screen.getByDisplayValue("中学生向けに説明する。")).toBeInTheDocument();
+
+    fireEvent.change(screen.getByRole("combobox", { name: "教材セット" }), { target: { value: "__all__" } });
+    expect(await screen.findByRole("button", { name: "画像候補: cell.jpg" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "画像候補: molecule.png" })).toBeInTheDocument();
   });
 
   it("moves the selected document result with ArrowDown and ArrowUp", async () => {
@@ -323,6 +510,41 @@ describe("App", () => {
     expect(screen.queryByRole("combobox", { name: "AGENT接続先" })).not.toBeInTheDocument();
     const diagnosticsButton = screen.getByRole("button", { name: "診断" });
     expect(diagnosticsButton).not.toBeDisabled();
+  });
+
+  it("keeps the material set selector and instruction editor available in AGENT mode", async () => {
+    render(<App />);
+    await waitForInitialAppLoad();
+
+    fireEvent.click(screen.getByRole("button", { name: "教材セット追加" }));
+    fireEvent.change(await screen.findByRole("textbox", { name: "教材セット名" }), { target: { value: "生物基礎" } });
+    fireEvent.change(screen.getByRole("textbox", { name: "教材セットAGENT指示" }), {
+      target: { value: "用語は生物基礎範囲に抑える。" }
+    });
+    fireEvent.click(screen.getByRole("button", { name: "教材セット保存" }));
+    await waitFor(() => expect(screen.queryByRole("textbox", { name: "教材セット名" })).not.toBeInTheDocument());
+
+    fireEvent.click(screen.getByRole("button", { name: "AGENT" }));
+
+    expect(screen.getByRole("combobox", { name: "教材セット" })).toHaveDisplayValue("生物基礎");
+    fireEvent.click(screen.getByRole("button", { name: "教材セット編集" }));
+    fireEvent.change(await screen.findByRole("textbox", { name: "教材セットAGENT指示" }), {
+      target: { value: "実験手順と考察を重視する。" }
+    });
+    fireEvent.click(screen.getByRole("button", { name: "教材セット保存" }));
+    await waitFor(() => expect(screen.queryByRole("textbox", { name: "教材セットAGENT指示" })).not.toBeInTheDocument());
+
+    fireEvent.change(screen.getByRole("textbox", { name: "AGENT入力" }), {
+      target: { value: "光合成の問いを作って" }
+    });
+    fireEvent.click(screen.getByRole("button", { name: "送信" }));
+
+    await waitFor(() =>
+      expect(tauriCoreMock.invoke).toHaveBeenCalledWith("codex_agent_turn", {
+        effort: "high",
+        prompt: expect.stringContaining("実験手順と考察を重視する。")
+      })
+    );
   });
 
   it("shows and persists the adapter selector only when mock agent mode is enabled", async () => {
@@ -692,6 +914,9 @@ describe("App", () => {
     await waitForInitialAppLoad();
 
     await switchSearchTargetToParts();
+    expect(
+      screen.getByText("この単元で扱う出来事は、当時の人々の生活にどのような変化をもたらしたのだろうか。")
+    ).not.toHaveClass("docxBodyPreview");
     fireEvent.click(screen.getByRole("button", { name: "本文をコピー" }));
 
     await waitFor(() =>
@@ -935,6 +1160,10 @@ describe("App", () => {
         return Promise.resolve(args?.folderPath === "C:\\BioImages" ? [biologyImage] : [commonImage]);
       }
 
+      if (command === "scan_document_folder") {
+        return Promise.resolve([]);
+      }
+
       return Promise.resolve(null);
     });
 
@@ -947,12 +1176,12 @@ describe("App", () => {
     await waitFor(() => expect(screen.queryByRole("textbox", { name: "教材セット名" })).not.toBeInTheDocument());
     const materialSetId = (screen.getByRole("combobox", { name: "教材セット" }) as HTMLSelectElement).value;
 
-    fireEvent.click(screen.getByRole("button", { name: "画像フォルダ" }));
+    fireEvent.click(screen.getByRole("button", { name: "教材フォルダ" }));
     expect(await screen.findByRole("button", { name: "画像候補: cell.jpg" })).toBeInTheDocument();
     expect(screen.queryByText("C:\\BioImages")).not.toBeInTheDocument();
 
     fireEvent.change(screen.getByRole("combobox", { name: "教材セット" }), { target: { value: "__all__" } });
-    fireEvent.click(screen.getByRole("button", { name: "画像フォルダ" }));
+    fireEvent.click(screen.getByRole("button", { name: "教材フォルダ" }));
     expect(await screen.findByRole("button", { name: "画像候補: map.png" })).toBeInTheDocument();
 
     fireEvent.change(screen.getByRole("combobox", { name: "教材セット" }), { target: { value: materialSetId } });
@@ -982,7 +1211,7 @@ describe("App", () => {
         return Promise.resolve([]);
       }
 
-      if (command === "select_document_folder") {
+      if (command === "select_image_folder") {
         const selectCount = tauriCoreMock.invoke.mock.calls.filter(([calledCommand]) => calledCommand === command).length;
         return Promise.resolve(selectCount === 1 ? "C:\\BioDocs" : "C:\\TestDocs");
       }
@@ -1004,11 +1233,11 @@ describe("App", () => {
     await waitFor(() => expect(screen.queryByRole("textbox", { name: "教材セット名" })).not.toBeInTheDocument());
     const materialSetId = (screen.getByRole("combobox", { name: "教材セット" }) as HTMLSelectElement).value;
 
-    fireEvent.click(screen.getByRole("button", { name: "文書フォルダ" }));
+    fireEvent.click(screen.getByRole("button", { name: "教材フォルダ" }));
     expect(await screen.findByRole("button", { name: "文書候補: photosynthesis.pdf" })).toBeInTheDocument();
 
     fireEvent.change(screen.getByRole("combobox", { name: "教材セット" }), { target: { value: "__all__" } });
-    fireEvent.click(screen.getByRole("button", { name: "文書フォルダ" }));
+    fireEvent.click(screen.getByRole("button", { name: "教材フォルダ" }));
     expect(await screen.findByRole("button", { name: "文書候補: exam.docx" })).toBeInTheDocument();
 
     fireEvent.change(screen.getByRole("combobox", { name: "教材セット" }), { target: { value: materialSetId } });

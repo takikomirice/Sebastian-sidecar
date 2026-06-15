@@ -4,6 +4,7 @@ import type { ImageAsset } from "../../types/image";
 import type { Part } from "../../types/part";
 
 export type AssetKind = "image" | "document";
+export type DocumentTextStatus = "ready" | "failed" | "unsupported";
 
 export type SqliteAssetFolder = {
   id: string;
@@ -28,6 +29,17 @@ export type AssetForStorage = Pick<
   "id" | "filePath" | "fileName" | "parentPath" | "parentFolderName" | "extension" | "modifiedAt" | "size"
 >;
 
+export type DocumentText = {
+  assetId: string;
+  filePath: string;
+  extractedText: string;
+  extractedAt: string;
+  sourceModifiedAt: string | null;
+  sourceSize: number | null;
+  status: DocumentTextStatus;
+  errorMessage: string | null;
+};
+
 type SqliteAssetRecord = Omit<AssetForStorage, "modifiedAt" | "size"> & {
   modifiedAt: string | number | null;
   size: number | null;
@@ -48,6 +60,11 @@ export type SebastianSqliteDatabase = {
   upsertAssetFolder: (folder: AssetFolderInput) => Promise<void>;
   listAssets: (kind: AssetKind) => Promise<AssetForStorage[]>;
   replaceAssets: (kind: AssetKind, assets: AssetForStorage[]) => Promise<void>;
+  getDocumentText: (filePath: string) => Promise<DocumentText | null>;
+  listDocumentTexts: () => Promise<DocumentText[]>;
+  refreshDocumentTexts: (assets: AssetForStorage[]) => Promise<DocumentText[]>;
+  refreshDocumentTextsForFolders: (folderPaths: string[], assets: AssetForStorage[]) => Promise<DocumentText[]>;
+  extractDocumentText: (asset: AssetForStorage) => Promise<DocumentText>;
   listParts: () => Promise<Part[]>;
   savePart: (part: Part) => Promise<void>;
   deletePart: (id: string) => Promise<void>;
@@ -58,6 +75,7 @@ export type SebastianSqliteDatabase = {
   deleteMaterialSet: (id: string) => Promise<void>;
   listMaterialSetFolders: (materialSetId: string) => Promise<SqliteAssetFolder[]>;
   addMaterialSetFolder: (materialSetId: string, folderId: string) => Promise<void>;
+  replaceMaterialSetFolders: (materialSetId: string, folderIds: string[]) => Promise<void>;
   listMaterialSetPartIds: (materialSetId: string) => Promise<string[]>;
   addMaterialSetPart: (materialSetId: string, partId: string) => Promise<void>;
 };
@@ -81,6 +99,12 @@ const toModifiedAtIso = (value: SqliteAssetRecord["modifiedAt"]): string => {
 
 const toOptionalSize = (value: unknown): number | undefined =>
   typeof value === "number" && Number.isFinite(value) ? value : undefined;
+
+const toNullableSize = (value: unknown): number | null =>
+  typeof value === "number" && Number.isFinite(value) ? value : null;
+
+const isDocumentTextStatus = (value: unknown): value is DocumentTextStatus =>
+  value === "ready" || value === "failed" || value === "unsupported";
 
 const fromSqliteAssetRecord = (value: unknown): AssetForStorage | null => {
   if (!isRecord(value)) {
@@ -130,6 +154,64 @@ const fromSqliteAssetRecords = (values: unknown[]): AssetForStorage[] => {
   return assets;
 };
 
+const fromSqliteDocumentTextRecord = (value: unknown): DocumentText | null => {
+  if (!isRecord(value)) {
+    return null;
+  }
+
+  const {
+    assetId,
+    filePath,
+    extractedText,
+    extractedAt,
+    sourceModifiedAt,
+    sourceSize,
+    status,
+    errorMessage
+  } = value;
+
+  if (
+    typeof assetId !== "string" ||
+    typeof filePath !== "string" ||
+    typeof extractedText !== "string" ||
+    typeof extractedAt !== "string" ||
+    !(sourceModifiedAt === null || typeof sourceModifiedAt === "string") ||
+    !(sourceSize === null || typeof sourceSize === "number") ||
+    !isDocumentTextStatus(status) ||
+    !(errorMessage === null || typeof errorMessage === "string")
+  ) {
+    return null;
+  }
+
+  return {
+    assetId,
+    filePath,
+    extractedText,
+    extractedAt,
+    sourceModifiedAt,
+    sourceSize: toNullableSize(sourceSize),
+    status,
+    errorMessage
+  };
+};
+
+const fromSqliteDocumentTextRecords = (values: unknown[]): DocumentText[] => {
+  const records: DocumentText[] = [];
+
+  for (const value of values) {
+    const record = fromSqliteDocumentTextRecord(value);
+
+    if (!record) {
+      console.warn("SQLite document text data is not valid. Skipping this record.", value);
+      continue;
+    }
+
+    records.push(record);
+  }
+
+  return records;
+};
+
 export const createTauriSqliteDatabase = (
   now: () => string = () => new Date().toISOString()
 ): SebastianSqliteDatabase => ({
@@ -155,6 +237,53 @@ export const createTauriSqliteDatabase = (
       assets,
       indexedAt: now()
     });
+  },
+  async getDocumentText(filePath) {
+    const record = await invoke<unknown | null>("sqlite_get_document_text", { filePath });
+
+    if (record === null) {
+      return null;
+    }
+
+    const documentText = fromSqliteDocumentTextRecord(record);
+
+    if (!documentText) {
+      throw new Error("SQLite document text data is not valid.");
+    }
+
+    return documentText;
+  },
+  async listDocumentTexts() {
+    const records = await invoke<unknown[]>("sqlite_list_document_texts");
+    return fromSqliteDocumentTextRecords(records);
+  },
+  async refreshDocumentTexts(assets) {
+    const records = await invoke<unknown[]>("sqlite_refresh_document_texts", {
+      assets,
+      extractedAt: now()
+    });
+    return fromSqliteDocumentTextRecords(records);
+  },
+  async refreshDocumentTextsForFolders(folderPaths, assets) {
+    const records = await invoke<unknown[]>("sqlite_refresh_document_texts_for_folders", {
+      folderPaths,
+      assets,
+      extractedAt: now()
+    });
+    return fromSqliteDocumentTextRecords(records);
+  },
+  async extractDocumentText(asset) {
+    const record = await invoke<unknown>("sqlite_extract_document_text", {
+      asset,
+      extractedAt: now()
+    });
+    const documentText = fromSqliteDocumentTextRecord(record);
+
+    if (!documentText) {
+      throw new Error("SQLite document text data is not valid.");
+    }
+
+    return documentText;
   },
   listParts() {
     return invoke<Part[]>("sqlite_list_parts");
@@ -185,6 +314,9 @@ export const createTauriSqliteDatabase = (
   },
   async addMaterialSetFolder(materialSetId, folderId) {
     await invoke("sqlite_add_material_set_folder", { materialSetId, folderId });
+  },
+  async replaceMaterialSetFolders(materialSetId, folderIds) {
+    await invoke("sqlite_replace_material_set_folders", { materialSetId, folderIds });
   },
   listMaterialSetPartIds(materialSetId) {
     return invoke<string[]>("sqlite_list_material_set_part_ids", { materialSetId });
