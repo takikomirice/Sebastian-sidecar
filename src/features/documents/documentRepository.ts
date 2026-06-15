@@ -2,9 +2,9 @@ import {
   createTauriDocumentFileSystemAdapter,
   type DocumentFileSystemAdapter
 } from "../../adapters/document/documentFileSystemAdapter";
-import type { AssetForStorage, SebastianSqliteDatabase, SqliteAssetFolder } from "../storage/sqliteDatabase";
-import { getDocumentSearchResults } from "./documentSearch";
-import { normalizeDocumentExtension, type DocumentAsset, type DocumentFolder } from "./documentTypes";
+import type { AssetForStorage, DocumentText, SebastianSqliteDatabase, SqliteAssetFolder } from "../storage/sqliteDatabase";
+import { getDocumentSearchResults, type DocumentSearchResult } from "./documentSearch";
+import { normalizeDocumentExtension, type DocxImageAsset, type DocumentAsset, type DocumentFolder } from "./documentTypes";
 
 const STORAGE_KEY = "sebastian.documentFolders.v0";
 
@@ -25,7 +25,12 @@ export type DocumentRepository = {
   selectAndAddFolder: () => Promise<DocumentFolder | null>;
   listDocuments: () => Promise<DocumentAsset[]>;
   reloadDocuments: (folderPaths?: string[]) => Promise<DocumentAsset[]>;
-  search: (query: string) => Promise<DocumentAsset[]>;
+  listDocumentTexts: () => Promise<DocumentText[]>;
+  getDocumentText: (filePath: string) => Promise<DocumentText | null>;
+  listDocxImages: (filePath: string) => Promise<DocxImageAsset[]>;
+  copyDocxImageToClipboard: (filePath: string, mediaPath: string) => Promise<void>;
+  documentImagePathToPreviewUrl: (filePath: string) => string;
+  search: (query: string) => Promise<DocumentSearchResult[]>;
   openDocument: (filePath: string) => Promise<void>;
 };
 
@@ -154,6 +159,21 @@ export const createLocalStorageDocumentRepository = (
     },
     listDocuments,
     reloadDocuments: listDocuments,
+    async listDocumentTexts() {
+      return [];
+    },
+    async getDocumentText() {
+      return null;
+    },
+    listDocxImages(filePath) {
+      return adapter.listDocxImages(filePath);
+    },
+    copyDocxImageToClipboard(filePath, mediaPath) {
+      return adapter.copyDocxImageToClipboard(filePath, mediaPath);
+    },
+    documentImagePathToPreviewUrl(filePath) {
+      return adapter.documentImagePathToPreviewUrl(filePath);
+    },
     async search(query) {
       return getDocumentSearchResults(await listDocuments(), query);
     },
@@ -174,6 +194,15 @@ export const createSqliteDocumentRepository = (
   const listDocuments = async (): Promise<DocumentAsset[]> =>
     sortDocuments((await database.listAssets("document")).map(toDocumentAsset));
 
+  const listDocumentTextsSafely = async (): Promise<DocumentText[]> => {
+    try {
+      return await database.listDocumentTexts();
+    } catch (error) {
+      console.warn("Failed to load document text index. Falling back to metadata search.", error);
+      return [];
+    }
+  };
+
   const scanDocumentFolderSafely = async (folderPath: string): Promise<DocumentAsset[]> => {
     try {
       return await adapter.scanDocumentFolder(folderPath);
@@ -190,6 +219,7 @@ export const createSqliteDocumentRepository = (
     ]);
     const nextAssets = replaceAssetsForFolders(existingAssets, [folderPath], scannedAssets);
     await database.replaceAssets("document", nextAssets);
+    await database.refreshDocumentTextsForFolders([folderPath], scannedAssets);
     return nextAssets;
   };
 
@@ -202,10 +232,12 @@ export const createSqliteDocumentRepository = (
       const existingAssets = await database.listAssets("document");
       const nextAssets = replaceAssetsForFolders(existingAssets, pathsToScan, documents);
       await database.replaceAssets("document", nextAssets);
+      await database.refreshDocumentTextsForFolders(pathsToScan, documents);
       return nextAssets;
     }
 
     await database.replaceAssets("document", documents);
+    await database.refreshDocumentTexts(documents);
     return documents;
   };
 
@@ -247,8 +279,24 @@ export const createSqliteDocumentRepository = (
     },
     listDocuments,
     reloadDocuments,
+    listDocumentTexts() {
+      return database.listDocumentTexts();
+    },
+    getDocumentText(filePath) {
+      return database.getDocumentText(filePath);
+    },
+    listDocxImages(filePath) {
+      return adapter.listDocxImages(filePath);
+    },
+    copyDocxImageToClipboard(filePath, mediaPath) {
+      return adapter.copyDocxImageToClipboard(filePath, mediaPath);
+    },
+    documentImagePathToPreviewUrl(filePath) {
+      return adapter.documentImagePathToPreviewUrl(filePath);
+    },
     async search(query) {
-      return getDocumentSearchResults(await listDocuments(), query);
+      const [documents, documentTexts] = await Promise.all([listDocuments(), listDocumentTextsSafely()]);
+      return getDocumentSearchResults(documents, query, documentTexts);
     },
     openDocument(filePath) {
       return adapter.openDocumentFile(filePath);

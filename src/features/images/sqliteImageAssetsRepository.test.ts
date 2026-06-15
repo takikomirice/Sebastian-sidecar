@@ -23,6 +23,13 @@ const createDatabase = (folders: Awaited<ReturnType<SebastianSqliteDatabase["lis
   upsertAssetFolder: vi.fn(async () => undefined),
   listAssets: vi.fn(async () => []),
   replaceAssets: vi.fn(async () => undefined),
+  getDocumentText: vi.fn(async () => null),
+  listDocumentTexts: vi.fn(async () => []),
+  refreshDocumentTexts: vi.fn(async () => []),
+  refreshDocumentTextsForFolders: vi.fn(async () => []),
+  extractDocumentText: vi.fn(async () => {
+    throw new Error("not configured");
+  }),
   listParts: vi.fn(async () => []),
   savePart: vi.fn(async () => undefined),
   deletePart: vi.fn(async () => undefined),
@@ -33,6 +40,7 @@ const createDatabase = (folders: Awaited<ReturnType<SebastianSqliteDatabase["lis
   deleteMaterialSet: vi.fn(async () => undefined),
   listMaterialSetFolders: vi.fn(async () => []),
   addMaterialSetFolder: vi.fn(async () => undefined),
+  replaceMaterialSetFolders: vi.fn(async () => undefined),
   listMaterialSetPartIds: vi.fn(async () => []),
   addMaterialSetPart: vi.fn(async () => undefined)
 });

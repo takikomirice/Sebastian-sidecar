@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import type { DocumentFileSystemAdapter } from "../../adapters/document/documentFileSystemAdapter";
 import type { DocumentAsset } from "./documentTypes";
 import { createLocalStorageDocumentRepository } from "./documentRepository";
 
@@ -26,6 +27,16 @@ const sampleDocument = (overrides: Partial<DocumentAsset> = {}): DocumentAsset =
   extension: ".pdf",
   modifiedAt: "2026-06-12T00:00:00.000Z",
   kind: "document",
+  ...overrides
+});
+
+const createAdapter = (overrides: Partial<DocumentFileSystemAdapter> = {}): DocumentFileSystemAdapter => ({
+  selectDocumentFolder: vi.fn().mockResolvedValue(null),
+  scanDocumentFolder: vi.fn().mockResolvedValue([]),
+  listDocxImages: vi.fn().mockResolvedValue([]),
+  copyDocxImageToClipboard: vi.fn().mockResolvedValue(undefined),
+  documentImagePathToPreviewUrl: vi.fn((filePath: string) => `asset://${filePath}`),
+  openDocumentFile: vi.fn().mockResolvedValue(undefined),
   ...overrides
 });
 
@@ -62,11 +73,9 @@ describe("documentRepository", () => {
   });
 
   it("selects a folder through the adapter and stores it", async () => {
-    const adapter = {
-      selectDocumentFolder: vi.fn().mockResolvedValue("C:\\Materials\\Lessons"),
-      scanDocumentFolder: vi.fn().mockResolvedValue([]),
-      openDocumentFile: vi.fn().mockResolvedValue(undefined)
-    };
+    const adapter = createAdapter({
+      selectDocumentFolder: vi.fn().mockResolvedValue("C:\\Materials\\Lessons")
+    });
     const repository = createLocalStorageDocumentRepository(createMemoryStorage(), adapter);
 
     await expect(repository.selectAndAddFolder()).resolves.toEqual({
@@ -78,11 +87,10 @@ describe("documentRepository", () => {
   });
 
   it("returns null when folder selection is cancelled", async () => {
-    const adapter = {
+    const adapter = createAdapter({
       selectDocumentFolder: vi.fn().mockResolvedValue(null),
-      scanDocumentFolder: vi.fn().mockResolvedValue([]),
-      openDocumentFile: vi.fn().mockResolvedValue(undefined)
-    };
+      scanDocumentFolder: vi.fn().mockResolvedValue([])
+    });
     const repository = createLocalStorageDocumentRepository(createMemoryStorage(), adapter);
 
     await expect(repository.selectAndAddFolder()).resolves.toBeNull();
@@ -90,14 +98,13 @@ describe("documentRepository", () => {
   });
 
   it("scans every registered folder through the adapter", async () => {
-    const adapter = {
+    const adapter = createAdapter({
       selectDocumentFolder: vi.fn().mockResolvedValue(null),
       scanDocumentFolder: vi
         .fn()
         .mockResolvedValueOnce([sampleDocument({ id: "one" })])
-        .mockResolvedValueOnce([sampleDocument({ id: "two", filePath: "C:\\Materials\\Lessons\\two.docx" })]),
-      openDocumentFile: vi.fn().mockResolvedValue(undefined)
-    };
+        .mockResolvedValueOnce([sampleDocument({ id: "two", filePath: "C:\\Materials\\Lessons\\two.docx" })])
+    });
     const repository = createLocalStorageDocumentRepository(createMemoryStorage(), adapter);
 
     await repository.addFolder("C:\\Materials\\Biology");
@@ -110,14 +117,13 @@ describe("documentRepository", () => {
 
   it("does not reject the document list when one registered folder cannot be scanned", async () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
-    const adapter = {
+    const adapter = createAdapter({
       selectDocumentFolder: vi.fn().mockResolvedValue(null),
       scanDocumentFolder: vi
         .fn()
         .mockRejectedValueOnce(new Error("folder missing"))
-        .mockResolvedValueOnce([sampleDocument({ id: "kept" })]),
-      openDocumentFile: vi.fn().mockResolvedValue(undefined)
-    };
+        .mockResolvedValueOnce([sampleDocument({ id: "kept" })])
+    });
     const repository = createLocalStorageDocumentRepository(createMemoryStorage(), adapter);
 
     await repository.addFolder("C:\\Missing");
@@ -133,11 +139,9 @@ describe("documentRepository", () => {
   });
 
   it("opens a document through the adapter", async () => {
-    const adapter = {
-      selectDocumentFolder: vi.fn().mockResolvedValue(null),
-      scanDocumentFolder: vi.fn().mockResolvedValue([]),
+    const adapter = createAdapter({
       openDocumentFile: vi.fn().mockResolvedValue(undefined)
-    };
+    });
     const repository = createLocalStorageDocumentRepository(createMemoryStorage(), adapter);
 
     await repository.openDocument("C:\\Materials\\Biology\\photosynthesis.pdf");

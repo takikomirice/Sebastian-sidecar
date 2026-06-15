@@ -20,6 +20,13 @@ export type DocumentFolder = {
   addedAt: string;
 };
 
+export type DocxImageAsset = {
+  id: string;
+  fileName: string;
+  mediaPath: string;
+  previewFilePath: string;
+};
+
 export const normalizeDocumentExtension = (value: string): string => {
   const normalizedValue = value.trim().toLocaleLowerCase("ja-JP");
 

@@ -8,6 +8,10 @@ const LOCAL_STORAGE_FOLDER_LINKS_KEY = "sebastian.materialSetFolders.v0";
 const LOCAL_STORAGE_PART_LINKS_KEY = "sebastian.materialSetParts.v0";
 
 type MaterialSetInput = Pick<MaterialSet, "name" | "description" | "agentInstructions">;
+type MaterialSetFolderInput = {
+  kind: AssetKind;
+  folderPath: string;
+};
 type MaterialSetFolderLink = {
   materialSetId: string;
   folderId: string;
@@ -23,6 +27,7 @@ export type MaterialSetsRepository = {
   update: (id: string, input: MaterialSetInput) => Promise<MaterialSet>;
   delete: (id: string) => Promise<void>;
   addFolder: (materialSetId: string, kind: AssetKind, folderPath: string) => Promise<void>;
+  replaceFolders: (materialSetId: string, folders: MaterialSetFolderInput[]) => Promise<void>;
   listFolders: (materialSetId: string) => Promise<SqliteAssetFolder[]>;
   addPart: (materialSetId: string, partId: string) => Promise<void>;
   listPartIds: (materialSetId: string) => Promise<string[]>;
@@ -134,6 +139,12 @@ export const createSqliteMaterialSetsRepository = (
     addFolder(materialSetId, kind, folderPath) {
       return database.addMaterialSetFolder(materialSetId, getAssetFolderStorageId(kind, folderPath));
     },
+    replaceFolders(materialSetId, folders) {
+      return database.replaceMaterialSetFolders(
+        materialSetId,
+        folders.map((folder) => getAssetFolderStorageId(folder.kind, folder.folderPath))
+      );
+    },
     listFolders(materialSetId) {
       return database.listMaterialSetFolders(materialSetId);
     },
@@ -226,6 +237,16 @@ export const createLocalStorageMaterialSetsRepository = (
       if (!links.some((link) => link.materialSetId === materialSetId && link.folderId === folderId)) {
         writeFolderLinks([...links, { materialSetId, folderId }]);
       }
+    },
+    async replaceFolders(materialSetId, folders) {
+      const nextFolderIds = Array.from(
+        new Set(folders.map((folder) => getAssetFolderStorageId(folder.kind, folder.folderPath)))
+      );
+      const linksForOtherMaterialSets = readFolderLinks().filter((link) => link.materialSetId !== materialSetId);
+      writeFolderLinks([
+        ...linksForOtherMaterialSets,
+        ...nextFolderIds.map((folderId) => ({ materialSetId, folderId }))
+      ]);
     },
     async listFolders(materialSetId) {
       return readFolderLinks().flatMap((link) => {
