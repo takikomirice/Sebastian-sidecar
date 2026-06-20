@@ -2838,7 +2838,7 @@ dependencies = [
  "arboard",
  "flate2",
  "image",
- "quick-xml 0.38.4",
+ "quick-xml 0.39.4",
  "rusqlite",
  "serde",
  "serde_json",
