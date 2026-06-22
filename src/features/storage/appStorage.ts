@@ -4,6 +4,11 @@ import {
 } from "../ai/agentReasoningEffort";
 import { AGENT_ADAPTER_KIND_STORAGE_KEY, type AgentAdapterKind } from "../ai/aiAdapterFactory";
 import {
+  createLocalStorageCommentsRepository,
+  createSqliteCommentsRepository,
+  type CommentsRepository
+} from "../comments/commentsRepository";
+import {
   createLocalStorageDocumentRepository,
   createSqliteDocumentRepository,
   type DocumentRepository
@@ -27,6 +32,7 @@ import {
 } from "./sqliteDatabase";
 
 export type AppStorage = {
+  commentsRepository: CommentsRepository;
   partsRepository: PartsRepository;
   imageRepository: ImageAssetsRepository;
   documentRepository: DocumentRepository;
@@ -75,6 +81,7 @@ const saveSetting = async (
 export const createAppStorage = (): AppStorage => {
   if (!isSqliteRuntimeAvailable()) {
     return {
+      commentsRepository: createLocalStorageCommentsRepository(),
       partsRepository: createLocalStoragePartsRepository(),
       imageRepository: createLocalStorageImageAssetsRepository(),
       documentRepository: createLocalStorageDocumentRepository(),
@@ -88,6 +95,7 @@ export const createAppStorage = (): AppStorage => {
   const database = createTauriSqliteDatabase();
 
   return {
+    commentsRepository: createSqliteCommentsRepository(database),
     partsRepository: createSqlitePartsRepository(database),
     imageRepository: createSqliteImageAssetsRepository(database),
     documentRepository: createSqliteDocumentRepository(database),

@@ -1,5 +1,10 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import type { DocumentAsset } from "../documents/documentTypes";
+import {
+  DEFAULT_COMMENT_SET_ID,
+  type CommentItem,
+  type CommentSet
+} from "../comments/commentTypes";
 import type { ImageAsset } from "../../types/image";
 import type { Part } from "../../types/part";
 
@@ -68,6 +73,13 @@ export type SebastianSqliteDatabase = {
   listParts: () => Promise<Part[]>;
   savePart: (part: Part) => Promise<void>;
   deletePart: (id: string) => Promise<void>;
+  listComments: () => Promise<CommentItem[]>;
+  listCommentSets: () => Promise<CommentSet[]>;
+  saveComment: (comment: CommentItem) => Promise<void>;
+  saveCommentSet: (commentSet: CommentSet) => Promise<void>;
+  deleteComment: (id: string) => Promise<void>;
+  deleteCommentSet: (id: string) => Promise<void>;
+  updateCommentLastUsedAt: (id: string, lastUsedAt: string) => Promise<void>;
   getSetting: (key: string) => Promise<string | null>;
   setSetting: (key: string, value: string) => Promise<void>;
   listMaterialSets: () => Promise<MaterialSet[]>;
@@ -105,6 +117,9 @@ const toNullableSize = (value: unknown): number | null =>
 
 const isDocumentTextStatus = (value: unknown): value is DocumentTextStatus =>
   value === "ready" || value === "failed" || value === "unsupported";
+
+const isStringArray = (value: unknown): value is string[] =>
+  Array.isArray(value) && value.every((item) => typeof item === "string");
 
 const fromSqliteAssetRecord = (value: unknown): AssetForStorage | null => {
   if (!isRecord(value)) {
@@ -212,6 +227,90 @@ const fromSqliteDocumentTextRecords = (values: unknown[]): DocumentText[] => {
   return records;
 };
 
+const isSqliteCommentRecord = (value: unknown): value is CommentItem => {
+  if (!isRecord(value)) {
+    return false;
+  }
+
+  return (
+    typeof value.id === "string" &&
+    (value.commentSetId === undefined || typeof value.commentSetId === "string") &&
+    typeof value.title === "string" &&
+    typeof value.body === "string" &&
+    typeof value.category === "string" &&
+    isStringArray(value.tags) &&
+    typeof value.isFavorite === "boolean" &&
+    typeof value.createdAt === "string" &&
+    typeof value.updatedAt === "string" &&
+    (value.lastUsedAt === null || typeof value.lastUsedAt === "string")
+  );
+};
+
+const isSqliteCommentSetRecord = (value: unknown): value is CommentSet => {
+  if (!isRecord(value)) {
+    return false;
+  }
+
+  return (
+    typeof value.id === "string" &&
+    typeof value.name === "string" &&
+    typeof value.createdAt === "string" &&
+    typeof value.updatedAt === "string" &&
+    (value.lastUsedAt === null || typeof value.lastUsedAt === "string")
+  );
+};
+
+const fromSqliteCommentRecords = (values: unknown): CommentItem[] => {
+  if (values === null || values === undefined) {
+    return [];
+  }
+
+  if (!Array.isArray(values)) {
+    console.warn("SQLite comments data is not an array. Falling back to an empty list.");
+    return [];
+  }
+
+  const comments: CommentItem[] = [];
+
+  for (const value of values) {
+    if (!isSqliteCommentRecord(value)) {
+      console.warn("SQLite comment data is not valid. Skipping this comment.", value);
+      continue;
+    }
+
+    comments.push({
+      ...value,
+      commentSetId: value.commentSetId || DEFAULT_COMMENT_SET_ID
+    });
+  }
+
+  return comments;
+};
+
+const fromSqliteCommentSetRecords = (values: unknown): CommentSet[] => {
+  if (values === null || values === undefined) {
+    return [];
+  }
+
+  if (!Array.isArray(values)) {
+    console.warn("SQLite comment sets data is not an array. Falling back to an empty list.");
+    return [];
+  }
+
+  const commentSets: CommentSet[] = [];
+
+  for (const value of values) {
+    if (!isSqliteCommentSetRecord(value)) {
+      console.warn("SQLite comment set data is not valid. Skipping this comment set.", value);
+      continue;
+    }
+
+    commentSets.push(value);
+  }
+
+  return commentSets;
+};
+
 export const createTauriSqliteDatabase = (
   now: () => string = () => new Date().toISOString()
 ): SebastianSqliteDatabase => ({
@@ -293,6 +392,27 @@ export const createTauriSqliteDatabase = (
   },
   async deletePart(id) {
     await invoke("sqlite_delete_part", { id });
+  },
+  async listComments() {
+    return fromSqliteCommentRecords(await invoke<unknown>("sqlite_list_comments"));
+  },
+  async listCommentSets() {
+    return fromSqliteCommentSetRecords(await invoke<unknown>("sqlite_list_comment_sets"));
+  },
+  async saveComment(comment) {
+    await invoke("sqlite_save_comment", { comment });
+  },
+  async saveCommentSet(commentSet) {
+    await invoke("sqlite_save_comment_set", { commentSet });
+  },
+  async deleteComment(id) {
+    await invoke("sqlite_delete_comment", { id });
+  },
+  async deleteCommentSet(id) {
+    await invoke("sqlite_delete_comment_set", { id });
+  },
+  async updateCommentLastUsedAt(id, lastUsedAt) {
+    await invoke("sqlite_update_comment_last_used_at", { id, lastUsedAt });
   },
   getSetting(key) {
     return invoke<string | null>("sqlite_get_setting", { key });

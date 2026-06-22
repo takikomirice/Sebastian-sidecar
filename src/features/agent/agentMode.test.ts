@@ -2,9 +2,10 @@ import { describe, expect, it } from "vitest";
 import { getNextAppMode, isModeSwitchShortcut } from "./agentMode";
 
 describe("agent mode switching", () => {
-  it("toggles between local search and AGENT", () => {
+  it("cycles through comments, local search, and AGENT", () => {
+    expect(getNextAppMode("comments")).toBe("local");
     expect(getNextAppMode("local")).toBe("agent");
-    expect(getNextAppMode("agent")).toBe("local");
+    expect(getNextAppMode("agent")).toBe("comments");
   });
 
   it("detects Ctrl+Tab as the mode switch shortcut", () => {

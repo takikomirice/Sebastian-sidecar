@@ -46,6 +46,13 @@ const createDatabase = (parts: Part[] = []): SebastianSqliteDatabase => ({
       parts.splice(index, 1);
     }
   }),
+  listComments: vi.fn(async () => []),
+  listCommentSets: vi.fn(async () => []),
+  saveComment: vi.fn(async () => undefined),
+  saveCommentSet: vi.fn(async () => undefined),
+  deleteComment: vi.fn(async () => undefined),
+  deleteCommentSet: vi.fn(async () => undefined),
+  updateCommentLastUsedAt: vi.fn(async () => undefined),
   getSetting: vi.fn(async () => null),
   setSetting: vi.fn(async () => undefined),
   listMaterialSets: vi.fn(async () => []),

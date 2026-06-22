@@ -1,0 +1,229 @@
+import { Copy, FilePlus2, Save, Search, Trash2, X } from "lucide-react";
+import { IconButton } from "../../components/IconButton";
+import { DEFAULT_COMMENT_SET_ID, type CommentDraft, type CommentItem, type CommentSet } from "./commentTypes";
+
+type CommentsPanelProps = {
+  comments: CommentItem[];
+  commentSetDraftName: string;
+  commentSets: CommentSet[];
+  draft: CommentDraft;
+  emptyMessage: string;
+  duplicateTargetCommentSetId: string;
+  isEditing: boolean;
+  isEditingCommentSet: boolean;
+  query: string;
+  selectedCommentId: string | null;
+  selectedCommentSetId: string;
+  onCancel: () => void;
+  onCancelCommentSet: () => void;
+  onCopy: (comment: CommentItem) => void;
+  onDelete: () => void;
+  onDeleteCommentSet: () => void;
+  onDuplicate: (comment: CommentItem) => void;
+  onDraftChange: (draft: CommentDraft) => void;
+  onNew: () => void;
+  onQueryChange: (query: string) => void;
+  onSave: () => void;
+  onSaveCommentSet: () => void;
+  onSelect: (comment: CommentItem) => void;
+  onSelectedCommentSetChange: (commentSetId: string) => void;
+  onStartNewCommentSet: () => void;
+  onStartRenameCommentSet: () => void;
+  onCommentSetDraftNameChange: (value: string) => void;
+  onDuplicateTargetCommentSetChange: (commentSetId: string) => void;
+};
+
+const getCommentPreview = (comment: CommentItem): string => {
+  const body = comment.body.trim();
+
+  if (body.length === 0) {
+    return "コメント本文なし";
+  }
+
+  return body.length > 80 ? `${body.slice(0, 80)}...` : body;
+};
+
+export const CommentsPanel = ({
+  comments,
+  commentSetDraftName,
+  commentSets,
+  draft,
+  emptyMessage,
+  duplicateTargetCommentSetId,
+  isEditing,
+  isEditingCommentSet,
+  query,
+  selectedCommentId,
+  selectedCommentSetId,
+  onCancel,
+  onCancelCommentSet,
+  onCopy,
+  onDelete,
+  onDeleteCommentSet,
+  onDuplicate,
+  onDraftChange,
+  onNew,
+  onQueryChange,
+  onSave,
+  onSaveCommentSet,
+  onSelect,
+  onSelectedCommentSetChange,
+  onStartNewCommentSet,
+  onStartRenameCommentSet,
+  onCommentSetDraftNameChange,
+  onDuplicateTargetCommentSetChange
+}: CommentsPanelProps) => {
+  const canDeleteSelectedCommentSet = selectedCommentSetId !== DEFAULT_COMMENT_SET_ID;
+
+  return (
+  <section className="section commentPanel" aria-label="コメント検索">
+    <div className="commentSetRow">
+      <label className="commentSetSelectLabel">
+        コメントセット
+        <select
+          aria-label="コメントセット"
+          className="commentSetSelect"
+          value={selectedCommentSetId}
+          onChange={(event) => onSelectedCommentSetChange(event.target.value)}
+        >
+          {commentSets.map((commentSet) => (
+            <option key={commentSet.id} value={commentSet.id}>
+              {commentSet.name}
+            </option>
+          ))}
+        </select>
+      </label>
+      <div className="commentSetActions">
+        <IconButton icon={<FilePlus2 size={14} />} iconOnly label="コメントセット追加" onClick={onStartNewCommentSet} />
+        <IconButton icon={<Save size={14} />} iconOnly label="コメントセット名変更" onClick={onStartRenameCommentSet} />
+        <IconButton
+          disabled={!canDeleteSelectedCommentSet}
+          icon={<Trash2 size={14} />}
+          iconOnly
+          label="コメントセット削除"
+          onClick={onDeleteCommentSet}
+          variant="danger"
+        />
+      </div>
+    </div>
+
+    {isEditingCommentSet ? (
+      <div className="commentSetEditor">
+        <label>
+          コメントセット名
+          <input
+            aria-label="コメントセット名"
+            value={commentSetDraftName}
+            onChange={(event) => onCommentSetDraftNameChange(event.target.value)}
+          />
+        </label>
+        <div className="buttonRow compact">
+          <IconButton icon={<Save size={14} />} label="コメントセット保存" onClick={onSaveCommentSet} variant="primary" />
+          <IconButton icon={<X size={14} />} label="コメントセットキャンセル" onClick={onCancelCommentSet} />
+        </div>
+      </div>
+    ) : null}
+
+    <div className="commentSearchRow">
+      <label className="searchBox commentSearchBox">
+        <Search size={16} aria-hidden="true" />
+        <input
+          aria-label="コメント検索"
+          className="searchInput"
+          value={query}
+          onChange={(event) => onQueryChange(event.target.value)}
+          placeholder="コメント本文"
+        />
+      </label>
+      <IconButton icon={<FilePlus2 size={14} />} label="新規コメント" onClick={onNew} />
+    </div>
+
+    <label className="duplicateTargetLabel">
+      複製先
+      <select
+        aria-label="コメント複製先"
+        value={duplicateTargetCommentSetId}
+        onChange={(event) => onDuplicateTargetCommentSetChange(event.target.value)}
+      >
+        {commentSets.map((commentSet) => (
+          <option key={commentSet.id} value={commentSet.id}>
+            {commentSet.name}
+          </option>
+        ))}
+      </select>
+    </label>
+
+    <div className="commentList">
+      {comments.map((comment, index) => (
+        <div className={`commentRow ${comment.id === selectedCommentId ? "selected" : ""}`} key={comment.id}>
+          <span className="commentIndex">{index + 1}</span>
+          <IconButton
+            disabled={comment.body.trim().length === 0}
+            icon={<Copy size={14} />}
+            iconOnly
+            label={`コメントをコピー: ${getCommentPreview(comment)}`}
+            onClick={() => onCopy(comment)}
+          />
+          <IconButton
+            disabled={duplicateTargetCommentSetId === comment.commentSetId}
+            icon={<FilePlus2 size={14} />}
+            iconOnly
+            label={`コメントを複製: ${getCommentPreview(comment)}`}
+            onClick={() => onDuplicate(comment)}
+          />
+          <button
+            aria-label={`コメント: ${getCommentPreview(comment)}`}
+            className="commentRowBody"
+            onClick={() => onSelect(comment)}
+            type="button"
+          >
+            <span className="commentRowMain">
+              <strong>{getCommentPreview(comment)}</strong>
+              {comment.isFavorite ? <span className="commentFavorite">★</span> : null}
+            </span>
+          </button>
+        </div>
+      ))}
+      {comments.length === 0 ? <p className="emptyText">{emptyMessage}</p> : null}
+    </div>
+
+    {isEditing ? (
+      <div className="commentEditor">
+        <div className="formGrid">
+          <label className="wide">
+            コメント本文
+            <textarea
+              aria-label="コメント本文"
+              rows={5}
+              value={draft.body}
+              onChange={(event) => onDraftChange({ ...draft, body: event.target.value })}
+            />
+          </label>
+          <div className="commentEditorFooter wide">
+            <button
+              aria-label={draft.isFavorite ? "お気に入りを解除" : "お気に入りにする"}
+              aria-pressed={draft.isFavorite}
+              className={`favoriteStarButton ${draft.isFavorite ? "active" : ""}`}
+              onClick={() => onDraftChange({ ...draft, isFavorite: !draft.isFavorite })}
+              type="button"
+            >
+              {draft.isFavorite ? "★" : "☆"}
+            </button>
+          </div>
+        </div>
+        <div className="buttonRow compact">
+          <IconButton icon={<Save size={14} />} label="コメントを保存" onClick={onSave} variant="primary" />
+          <IconButton
+            disabled={!selectedCommentId}
+            icon={<Trash2 size={14} />}
+            label="コメントを削除"
+            onClick={onDelete}
+            variant="danger"
+          />
+          <IconButton icon={<X size={14} />} label="キャンセル" onClick={onCancel} />
+        </div>
+      </div>
+    ) : null}
+  </section>
+  );
+};

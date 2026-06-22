@@ -1,4 +1,18 @@
-import { Copy, Edit3, ExternalLink, FilePlus2, FolderPlus, Plus, RefreshCw, Save, Search, Trash2, X } from "lucide-react";
+import {
+  Bot,
+  Copy,
+  Edit3,
+  ExternalLink,
+  FilePlus2,
+  FolderPlus,
+  MessageSquare,
+  Plus,
+  RefreshCw,
+  Save,
+  Search,
+  Trash2,
+  X
+} from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { KeyboardEvent } from "react";
 import { createDefaultClipboardAdapter } from "./adapters/clipboard/clipboardAdapter";
@@ -30,6 +44,16 @@ import {
   isMockAgentEnabled,
   saveAgentAdapterKind
 } from "./features/ai/aiAdapterFactory";
+import { CommentsPanel } from "./features/comments/CommentsPanel";
+import { matchesCommentQuery, sortCommentsForList } from "./features/comments/commentSearch";
+import {
+  DEFAULT_COMMENT_SET_ID,
+  DEFAULT_COMMENT_SET_NAME,
+  emptyCommentDraft,
+  type CommentDraft,
+  type CommentItem,
+  type CommentSet
+} from "./features/comments/commentTypes";
 import { getAdjacentDocumentPath } from "./features/documents/documentInteraction";
 import { getDocumentSearchResults } from "./features/documents/documentSearch";
 import type { DocxImageAsset, DocumentAsset, DocumentFolder } from "./features/documents/documentTypes";
@@ -46,6 +70,7 @@ import type { ImageAsset, ImageFolder } from "./types/image";
 import type { Part, PartDraft } from "./types/part";
 
 const appStorage = createAppStorage();
+const commentsRepository = appStorage.commentsRepository;
 const repository = appStorage.partsRepository;
 const imageRepository = appStorage.imageRepository;
 const documentRepository = appStorage.documentRepository;
@@ -72,9 +97,28 @@ const draftFromPart = (part: Part): PartDraft => ({
   body: part.body
 });
 
+const draftFromComment = (comment: CommentItem): CommentDraft => ({
+  body: comment.body,
+  isFavorite: comment.isFavorite
+});
+
 const createMessageId = (): string => `agent-message-${Date.now()}-${Math.random().toString(36).slice(2)}`;
 
 const createAgentThreadId = (): string => `agent-thread-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+
+const createCommentId = (): string => `comment-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+
+const createCommentSetId = (): string => `comment-set-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+
+const getCommentTitleFromBody = (body: string): string => {
+  const normalizedBody = body.trim().replace(/\s+/g, " ");
+
+  if (!normalizedBody) {
+    return "無題";
+  }
+
+  return normalizedBody.length > 24 ? `${normalizedBody.slice(0, 24)}...` : normalizedBody;
+};
 
 const hasSelectedEditableText = (target: EventTarget | null): boolean => {
   if (!(target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement)) {
@@ -225,6 +269,8 @@ const getMaterialFolderSummary = (folderPaths: string[]): string => {
 
 function App() {
   const isAgentAdapterSelectEnabled = isMockAgentEnabled(import.meta.env);
+  const [comments, setComments] = useState<CommentItem[]>([]);
+  const [commentSets, setCommentSets] = useState<CommentSet[]>([]);
   const [parts, setParts] = useState<Part[]>([]);
   const [imageFolders, setImageFolders] = useState<ImageFolder[]>([]);
   const [images, setImages] = useState<ImageAsset[]>([]);
@@ -242,6 +288,15 @@ function App() {
   const [selectedDocumentPath, setSelectedDocumentPath] = useState<string | null>(null);
   const [searchTarget, setSearchTarget] = useState<SearchTarget>(DEFAULT_SEARCH_TARGET);
   const [query, setQuery] = useState("");
+  const [commentQuery, setCommentQuery] = useState("");
+  const [selectedCommentSetId, setSelectedCommentSetId] = useState(DEFAULT_COMMENT_SET_ID);
+  const [commentSetDraftId, setCommentSetDraftId] = useState<string | null>(null);
+  const [commentSetDraftName, setCommentSetDraftName] = useState("");
+  const [isEditingCommentSet, setIsEditingCommentSet] = useState(false);
+  const [duplicateTargetCommentSetId, setDuplicateTargetCommentSetId] = useState(DEFAULT_COMMENT_SET_ID);
+  const [selectedCommentId, setSelectedCommentId] = useState<string | null>(null);
+  const [commentDraft, setCommentDraft] = useState<CommentDraft>(emptyCommentDraft);
+  const [isEditingComment, setIsEditingComment] = useState(false);
   const [draft, setDraft] = useState<PartDraft>(emptyPartDraft);
   const [tagInput, setTagInput] = useState("");
   const [, setStatus] = useState("準備完了");
@@ -302,6 +357,10 @@ function App() {
         : parts.filter((part) => selectedMaterialSetPartIds.includes(part.id)),
     [isAllMaterialSetsSelected, parts, selectedMaterialSetPartIds]
   );
+  const visibleComments = useMemo(
+    () => comments.filter((comment) => comment.commentSetId === selectedCommentSetId),
+    [comments, selectedCommentSetId]
+  );
   const visibleImages = useMemo(
     () =>
       isAllMaterialSetsSelected
@@ -349,8 +408,16 @@ function App() {
     () => visibleParts.find((part) => part.id === selectedId) ?? null,
     [selectedId, visibleParts]
   );
+  const selectedComment = useMemo(
+    () => visibleComments.find((comment) => comment.id === selectedCommentId) ?? null,
+    [selectedCommentId, visibleComments]
+  );
 
   const searchResults = useMemo(() => getPartSearchResults(visibleParts, query), [visibleParts, query]);
+  const commentSearchResults = useMemo(
+    () => sortCommentsForList(visibleComments.filter((comment) => matchesCommentQuery(comment, commentQuery))),
+    [commentQuery, visibleComments]
+  );
   const imageSearchResults = useMemo(() => getImageSearchResults(visibleImages, query), [visibleImages, query]);
   const documentSearchResults = useMemo(
     () => getDocumentSearchResults(visibleDocuments, query, documentTexts),
@@ -520,6 +587,44 @@ function App() {
   }, []);
 
   useEffect(() => {
+    const loadComments = async () => {
+      try {
+        await appStorage.ensureInitialized();
+        const [storedCommentSets, storedComments] = await Promise.all([
+          commentsRepository.listSets(),
+          commentsRepository.list()
+        ]);
+        const nextCommentSets =
+          storedCommentSets.length > 0
+            ? storedCommentSets
+            : [
+                {
+                  id: DEFAULT_COMMENT_SET_ID,
+                  name: DEFAULT_COMMENT_SET_NAME,
+                  createdAt: new Date().toISOString(),
+                  updatedAt: new Date().toISOString(),
+                  lastUsedAt: null
+                }
+              ];
+
+        setCommentSets(nextCommentSets);
+        setSelectedCommentSetId((current) =>
+          nextCommentSets.some((commentSet) => commentSet.id === current) ? current : DEFAULT_COMMENT_SET_ID
+        );
+        setDuplicateTargetCommentSetId((current) =>
+          nextCommentSets.some((commentSet) => commentSet.id === current) ? current : DEFAULT_COMMENT_SET_ID
+        );
+        setComments(storedComments);
+      } catch (error) {
+        console.error("Failed to load comments.", error);
+        setStatus("コメントの読み込みに失敗しました");
+      }
+    };
+
+    void loadComments();
+  }, []);
+
+  useEffect(() => {
     const loadImages = async () => {
       try {
         await appStorage.ensureInitialized();
@@ -625,6 +730,27 @@ function App() {
   }, [documentSearchResults, searchTarget, selectedDocumentPath]);
 
   useEffect(() => {
+    if (appMode !== "comments") {
+      return;
+    }
+
+    if (commentSearchResults.length === 0) {
+      if (selectedCommentId !== null) {
+        setSelectedCommentId(null);
+        setCommentDraft(emptyCommentDraft());
+        setIsEditingComment(false);
+      }
+      return;
+    }
+
+    if (selectedCommentId && commentSearchResults.some((comment) => comment.id === selectedCommentId)) {
+      return;
+    }
+
+    setSelectedCommentId(commentSearchResults[0].id);
+  }, [appMode, commentSearchResults, selectedCommentId]);
+
+  useEffect(() => {
     if (searchTarget !== "images") {
       return;
     }
@@ -687,8 +813,28 @@ function App() {
       return;
     }
 
-    searchInputRef.current?.focus();
+    if (appMode === "local") {
+      searchInputRef.current?.focus();
+    }
   }, [appMode]);
+
+  useEffect(() => {
+    const handleWindowKeyDown = (event: globalThis.KeyboardEvent): void => {
+      if (!isModeSwitchShortcut(event)) {
+        return;
+      }
+
+      event.preventDefault();
+      event.stopPropagation();
+      setAppMode((current) => getNextAppMode(current));
+    };
+
+    window.addEventListener("keydown", handleWindowKeyDown, { capture: true });
+
+    return () => {
+      window.removeEventListener("keydown", handleWindowKeyDown, { capture: true });
+    };
+  }, []);
 
   const refreshParts = async (nextSelectedId?: string | null) => {
     const nextParts = await repository.list();
@@ -704,12 +850,33 @@ function App() {
     }
   };
 
+  const refreshComments = async (nextSelectedId?: string | null) => {
+    const nextComments = await commentsRepository.list();
+    setComments(nextComments);
+
+    if (nextSelectedId === null) {
+      setSelectedCommentId(null);
+      return;
+    }
+
+    if (nextSelectedId) {
+      setSelectedCommentId(nextSelectedId);
+    }
+  };
+
   const selectSearchResult = (part: Part) => {
     setSelectedId(part.id);
     setDraft(draftFromPart(part));
     setTagInput(part.tags.join(", "));
     setIsEditing(false);
     setStatus("選択中");
+  };
+
+  const selectComment = (comment: CommentItem) => {
+    setSelectedCommentId(comment.id);
+    setCommentDraft(draftFromComment(comment));
+    setIsEditingComment(true);
+    setStatus("コメントを編集中");
   };
 
   const selectImageResult = (image: ImageAsset) => {
@@ -798,6 +965,13 @@ function App() {
     setTagInput("");
     setIsEditing(true);
     setStatus("新規作成");
+  };
+
+  const startNewComment = () => {
+    setSelectedCommentId(null);
+    setCommentDraft(emptyCommentDraft());
+    setIsEditingComment(true);
+    setStatus("新規コメント");
   };
 
   const addMaterialFolder = async () => {
@@ -983,6 +1157,205 @@ function App() {
     } catch (error) {
       console.error("Failed to copy part body.", error);
       setStatus("コピーに失敗しました");
+    }
+  };
+
+  const refreshCommentSets = async (nextSelectedId?: string | null) => {
+    const nextCommentSets = await commentsRepository.listSets();
+    setCommentSets(nextCommentSets);
+
+    if (nextSelectedId === null) {
+      setSelectedCommentSetId(DEFAULT_COMMENT_SET_ID);
+      setDuplicateTargetCommentSetId(DEFAULT_COMMENT_SET_ID);
+      return;
+    }
+
+    if (nextSelectedId && nextCommentSets.some((commentSet) => commentSet.id === nextSelectedId)) {
+      setSelectedCommentSetId(nextSelectedId);
+    }
+
+    setDuplicateTargetCommentSetId((current) =>
+      nextCommentSets.some((commentSet) => commentSet.id === current) ? current : DEFAULT_COMMENT_SET_ID
+    );
+  };
+
+  const startNewCommentSet = () => {
+    setCommentSetDraftId(null);
+    setCommentSetDraftName("");
+    setIsEditingCommentSet(true);
+    setStatus("コメントセットを作成中");
+  };
+
+  const startRenameCommentSet = () => {
+    const selectedSet = commentSets.find((commentSet) => commentSet.id === selectedCommentSetId);
+
+    if (!selectedSet) {
+      return;
+    }
+
+    setCommentSetDraftId(selectedSet.id);
+    setCommentSetDraftName(selectedSet.name);
+    setIsEditingCommentSet(true);
+    setStatus("コメントセット名を編集中");
+  };
+
+  const saveCommentSet = async () => {
+    const name = commentSetDraftName.trim();
+
+    if (!name) {
+      setStatus("コメントセット名を入力してください");
+      return;
+    }
+
+    const savedAt = new Date().toISOString();
+    const commentSet: CommentSet = commentSetDraftId
+      ? {
+          ...(commentSets.find((candidate) => candidate.id === commentSetDraftId) ?? {
+            id: commentSetDraftId,
+            createdAt: savedAt,
+            lastUsedAt: null
+          }),
+          name,
+          updatedAt: savedAt
+        }
+      : {
+          id: createCommentSetId(),
+          name,
+          createdAt: savedAt,
+          updatedAt: savedAt,
+          lastUsedAt: null
+        };
+
+    try {
+      await commentsRepository.saveSet(commentSet);
+      await refreshCommentSets(commentSet.id);
+      setCommentSetDraftId(null);
+      setCommentSetDraftName("");
+      setIsEditingCommentSet(false);
+      setStatus("コメントセットを保存しました");
+    } catch (error) {
+      console.error("Failed to save comment set.", error);
+      setStatus("コメントセットの保存に失敗しました");
+    }
+  };
+
+  const deleteCommentSet = async () => {
+    if (selectedCommentSetId === DEFAULT_COMMENT_SET_ID) {
+      return;
+    }
+
+    try {
+      await commentsRepository.deleteSet(selectedCommentSetId);
+      await refreshCommentSets(DEFAULT_COMMENT_SET_ID);
+      await refreshComments(null);
+      setCommentDraft(emptyCommentDraft());
+      setIsEditingComment(false);
+      setStatus("コメントセットを削除しました");
+    } catch (error) {
+      console.error("Failed to delete comment set.", error);
+      setStatus("コメントセットの削除に失敗しました");
+    }
+  };
+
+  const saveComment = async () => {
+    const normalizedBody = commentDraft.body.trim();
+
+    if (normalizedBody.length === 0) {
+      setStatus("コメント本文を入力してください");
+      return;
+    }
+
+    const savedAt = new Date().toISOString();
+    const comment: CommentItem = selectedComment
+      ? {
+          ...selectedComment,
+          title: getCommentTitleFromBody(normalizedBody),
+          body: commentDraft.body,
+          category: "",
+          tags: [],
+          isFavorite: commentDraft.isFavorite,
+          updatedAt: savedAt
+        }
+      : {
+          id: createCommentId(),
+          commentSetId: selectedCommentSetId,
+          title: getCommentTitleFromBody(normalizedBody),
+          body: commentDraft.body,
+          category: "",
+          tags: [],
+          isFavorite: commentDraft.isFavorite,
+          createdAt: savedAt,
+          updatedAt: savedAt,
+          lastUsedAt: null
+        };
+
+    try {
+      await commentsRepository.save(comment);
+      await refreshComments(comment.id);
+      setCommentDraft(draftFromComment(comment));
+      setIsEditingComment(false);
+      setStatus("コメントを保存しました");
+    } catch (error) {
+      console.error("Failed to save comment.", error);
+      setStatus("コメントの保存に失敗しました");
+    }
+  };
+
+  const deleteComment = async () => {
+    if (!selectedComment) {
+      return;
+    }
+
+    try {
+      await commentsRepository.delete(selectedComment.id);
+      await refreshComments(null);
+      setCommentDraft(emptyCommentDraft());
+      setIsEditingComment(false);
+      setStatus("コメントを削除しました");
+    } catch (error) {
+      console.error("Failed to delete comment.", error);
+      setStatus("コメントの削除に失敗しました");
+    }
+  };
+
+  const copyCommentBody = async (comment: CommentItem) => {
+    if (comment.body.trim().length === 0) {
+      return;
+    }
+
+    try {
+      await clipboardAdapter.writeText(comment.body);
+      await commentsRepository.markCopied(comment.id);
+      await refreshComments(comment.id);
+      setStatus("コメントをコピーしました");
+    } catch (error) {
+      console.error("Failed to copy comment body.", error);
+      setStatus("コメントのコピーに失敗しました");
+    }
+  };
+
+  const duplicateCommentToSet = async (comment: CommentItem) => {
+    if (duplicateTargetCommentSetId === comment.commentSetId) {
+      return;
+    }
+
+    const savedAt = new Date().toISOString();
+    const duplicatedComment: CommentItem = {
+      ...comment,
+      id: createCommentId(),
+      commentSetId: duplicateTargetCommentSetId,
+      createdAt: savedAt,
+      updatedAt: savedAt,
+      lastUsedAt: null
+    };
+
+    try {
+      await commentsRepository.save(duplicatedComment);
+      await refreshComments(selectedCommentId);
+      setStatus("コメントを複製しました");
+    } catch (error) {
+      console.error("Failed to duplicate comment.", error);
+      setStatus("コメントの複製に失敗しました");
     }
   };
 
@@ -1242,6 +1615,10 @@ function App() {
   };
 
   const handleAppKeyDown = (event: KeyboardEvent<HTMLElement>) => {
+    if (event.defaultPrevented) {
+      return;
+    }
+
     if (isModeSwitchShortcut(event)) {
       // TODO: IME composition state should be considered if Ctrl+Tab handling interferes with Japanese input.
       event.preventDefault();
@@ -1422,25 +1799,98 @@ function App() {
     <main className="appShell" onKeyDown={handleAppKeyDown}>
       <div className="modeSwitcher" aria-label="表示モード">
         <button
+          aria-label="コメント"
+          aria-pressed={appMode === "comments"}
+          className={`modeTab ${appMode === "comments" ? "active" : ""}`}
+          onClick={() => setAppMode("comments")}
+          title="コメント"
+          type="button"
+        >
+          <MessageSquare size={16} aria-hidden="true" />
+        </button>
+        <button
+          aria-label="ローカル検索"
           aria-pressed={appMode === "local"}
           className={`modeTab ${appMode === "local" ? "active" : ""}`}
           onClick={() => setAppMode("local")}
+          title="ローカル検索"
           type="button"
         >
-          ローカル検索
+          <Search size={16} aria-hidden="true" />
         </button>
         <button
+          aria-label="AGENT"
           aria-pressed={appMode === "agent"}
           className={`modeTab ${appMode === "agent" ? "active" : ""}`}
           onClick={() => setAppMode("agent")}
+          title="AGENT"
           type="button"
         >
-          AGENT
+          <Bot size={16} aria-hidden="true" />
         </button>
       </div>
-      {materialSetControls}
+      {appMode !== "comments" ? materialSetControls : null}
 
-      {appMode === "agent" ? (
+      {appMode === "comments" ? (
+        <CommentsPanel
+          comments={commentSearchResults}
+          commentSetDraftName={commentSetDraftName}
+          commentSets={commentSets}
+          draft={commentDraft}
+          duplicateTargetCommentSetId={duplicateTargetCommentSetId}
+          emptyMessage="このコメントセットにコメントはありません"
+          isEditing={isEditingComment}
+          isEditingCommentSet={isEditingCommentSet}
+          onCancel={() => {
+            setIsEditingComment(false);
+            if (selectedComment) {
+              setCommentDraft(draftFromComment(selectedComment));
+            } else {
+              setCommentDraft(emptyCommentDraft());
+            }
+          }}
+          onCancelCommentSet={() => {
+            setCommentSetDraftId(null);
+            setCommentSetDraftName("");
+            setIsEditingCommentSet(false);
+          }}
+          onCopy={(comment) => {
+            void copyCommentBody(comment);
+          }}
+          onDelete={() => {
+            void deleteComment();
+          }}
+          onDeleteCommentSet={() => {
+            void deleteCommentSet();
+          }}
+          onDuplicate={(comment) => {
+            void duplicateCommentToSet(comment);
+          }}
+          onDraftChange={setCommentDraft}
+          onNew={startNewComment}
+          onQueryChange={setCommentQuery}
+          onSave={() => {
+            void saveComment();
+          }}
+          onSaveCommentSet={() => {
+            void saveCommentSet();
+          }}
+          onSelect={selectComment}
+          onSelectedCommentSetChange={(commentSetId) => {
+            setSelectedCommentSetId(commentSetId);
+            setSelectedCommentId(null);
+            setCommentDraft(emptyCommentDraft());
+            setIsEditingComment(false);
+          }}
+          onStartNewCommentSet={startNewCommentSet}
+          onStartRenameCommentSet={startRenameCommentSet}
+          onCommentSetDraftNameChange={setCommentSetDraftName}
+          onDuplicateTargetCommentSetChange={setDuplicateTargetCommentSetId}
+          query={commentQuery}
+          selectedCommentId={selectedCommentId}
+          selectedCommentSetId={selectedCommentSetId}
+        />
+      ) : appMode === "agent" ? (
         <AgentPanel
           activeThreadId={activeAgentThread?.id ?? activeAgentThreadId}
           adapterKind={agentAdapterKind}

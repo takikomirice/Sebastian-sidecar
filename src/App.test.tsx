@@ -129,8 +129,18 @@ describe("App", () => {
 
     expect(screen.queryByRole("heading", { name: "Sebastian" })).not.toBeInTheDocument();
     expect(screen.queryByText("準備完了")).not.toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "ローカル検索" })).toHaveAttribute("aria-pressed", "true");
-    expect(screen.getByRole("button", { name: "AGENT" })).toHaveAttribute("aria-pressed", "false");
+    const commentModeButton = screen.getByRole("button", { name: "コメント" });
+    const localModeButton = screen.getByRole("button", { name: "ローカル検索" });
+    const agentModeButton = screen.getByRole("button", { name: "AGENT" });
+    expect(commentModeButton).toHaveAttribute("aria-pressed", "false");
+    expect(commentModeButton).toHaveAttribute("title", "コメント");
+    expect(commentModeButton).not.toHaveTextContent("コメント");
+    expect(localModeButton).toHaveAttribute("aria-pressed", "true");
+    expect(localModeButton).toHaveAttribute("title", "ローカル検索");
+    expect(localModeButton).not.toHaveTextContent("ローカル検索");
+    expect(agentModeButton).toHaveAttribute("aria-pressed", "false");
+    expect(agentModeButton).toHaveAttribute("title", "AGENT");
+    expect(agentModeButton).not.toHaveTextContent("AGENT");
     expect(screen.getByRole("region", { name: "候補検索" })).toBeInTheDocument();
     const searchTargetSelect = screen.getByRole("combobox", { name: "検索対象" });
     expect(searchTargetSelect).toHaveClass("searchTargetSelect");
@@ -160,6 +170,117 @@ describe("App", () => {
     expect(screen.queryByRole("textbox", { name: "作成支援メモ" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "確認問題を作る" })).not.toBeInTheDocument();
     expect(screen.queryByRole("textbox", { name: "タイトル" })).not.toBeInTheDocument();
+  });
+
+  it("creates, searches, edits, copies, and deletes comments in comment mode", async () => {
+    render(<App />);
+    await waitForInitialAppLoad();
+
+    fireEvent.click(screen.getByRole("button", { name: "コメント" }));
+
+    expect(screen.getByRole("region", { name: "コメント検索" })).toBeInTheDocument();
+    expect(screen.queryByRole("combobox", { name: "教材セット" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "教材セット追加" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "教材セット編集" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "教材セット削除" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "教材フォルダ" })).not.toBeInTheDocument();
+    expect(screen.getByText("このコメントセットにコメントはありません")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "新規コメント" }));
+    fireEvent.change(screen.getByRole("textbox", { name: "コメント本文" }), {
+      target: { value: "資料から読み取った根拠を使って説明できています。" }
+    });
+    const favoriteButton = screen.getByRole("button", { name: "お気に入りにする" });
+    expect(favoriteButton).toHaveTextContent("☆");
+    expect(favoriteButton).toHaveAttribute("aria-pressed", "false");
+    fireEvent.click(favoriteButton);
+    expect(screen.getByRole("button", { name: "お気に入りを解除" })).toHaveAttribute("aria-pressed", "true");
+    fireEvent.click(screen.getByRole("button", { name: "コメントを保存" }));
+
+    expect(
+      await screen.findByRole("button", { name: "コメント: 資料から読み取った根拠を使って説明できています。" })
+    ).toBeInTheDocument();
+    expect(screen.getByText("資料から読み取った根拠を使って説明できています。")).toBeInTheDocument();
+    expect(screen.getByText("★")).toBeInTheDocument();
+
+    fireEvent.change(screen.getByRole("textbox", { name: "コメント検索" }), { target: { value: "資料" } });
+    expect(screen.getByRole("button", { name: "コメント: 資料から読み取った根拠を使って説明できています。" })).toBeInTheDocument();
+    fireEvent.change(screen.getByRole("textbox", { name: "コメント検索" }), { target: { value: "not-found" } });
+    expect(screen.queryByRole("button", { name: "コメント: 資料から読み取った根拠を使って説明できています。" })).not.toBeInTheDocument();
+    fireEvent.change(screen.getByRole("textbox", { name: "コメント検索" }), { target: { value: "" } });
+
+    fireEvent.click(screen.getByRole("button", { name: "コメントをコピー: 資料から読み取った根拠を使って説明できています。" }));
+    await waitFor(() =>
+      expect(navigator.clipboard.writeText).toHaveBeenCalledWith("資料から読み取った根拠を使って説明できています。")
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "コメント: 資料から読み取った根拠を使って説明できています。" }));
+    const editFavoriteButton = await screen.findByRole("button", { name: "お気に入りを解除" });
+    expect(editFavoriteButton).toHaveTextContent("★");
+    expect(editFavoriteButton).toHaveAttribute("aria-pressed", "true");
+    fireEvent.change(await screen.findByRole("textbox", { name: "コメント本文" }), {
+      target: { value: "根拠が明確です。" }
+    });
+    fireEvent.click(screen.getByRole("button", { name: "コメントを保存" }));
+    expect(await screen.findByRole("button", { name: "コメント: 根拠が明確です。" })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "コメント: 根拠が明確です。" }));
+    fireEvent.click(await screen.findByRole("button", { name: "コメントを削除" }));
+
+    expect(await screen.findByText("このコメントセットにコメントはありません")).toBeInTheDocument();
+  });
+
+  it("does not save an empty comment body", async () => {
+    render(<App />);
+    await waitForInitialAppLoad();
+
+    fireEvent.click(screen.getByRole("button", { name: "コメント" }));
+    fireEvent.click(screen.getByRole("button", { name: "新規コメント" }));
+    fireEvent.change(screen.getByRole("textbox", { name: "コメント本文" }), { target: { value: "   " } });
+    fireEvent.click(screen.getByRole("button", { name: "コメントを保存" }));
+
+    expect(JSON.parse(window.localStorage.getItem("sebastian.comments.v0") ?? "[]")).toEqual([]);
+    expect(screen.getByRole("textbox", { name: "コメント本文" })).toHaveValue("   ");
+    expect(screen.getByText("このコメントセットにコメントはありません")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "コメントをコピー: コメント本文なし" })).not.toBeInTheDocument();
+  });
+
+  it("organizes comments by comment set and duplicates comments independently across sets", async () => {
+    render(<App />);
+    await waitForInitialAppLoad();
+
+    fireEvent.click(screen.getByRole("button", { name: "コメント" }));
+    fireEvent.click(screen.getByRole("button", { name: "新規コメント" }));
+    fireEvent.change(screen.getByRole("textbox", { name: "コメント本文" }), { target: { value: "全体で使うコメント" } });
+    fireEvent.click(screen.getByRole("button", { name: "コメントを保存" }));
+
+    fireEvent.click(screen.getByRole("button", { name: "コメントセット追加" }));
+    fireEvent.change(await screen.findByRole("textbox", { name: "コメントセット名" }), {
+      target: { value: "レポート採点" }
+    });
+    fireEvent.click(screen.getByRole("button", { name: "コメントセット保存" }));
+    await waitFor(() => expect(screen.queryByRole("textbox", { name: "コメントセット名" })).not.toBeInTheDocument());
+    const reportSetId = (screen.getByRole("combobox", { name: "コメントセット" }) as HTMLSelectElement).value;
+
+    expect(await screen.findByText("このコメントセットにコメントはありません")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "新規コメント" }));
+    fireEvent.change(screen.getByRole("textbox", { name: "コメント本文" }), { target: { value: "観察結果に触れています。" } });
+    fireEvent.click(screen.getByRole("button", { name: "コメントを保存" }));
+
+    expect(await screen.findByRole("button", { name: "コメント: 観察結果に触れています。" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "コメント: 全体で使うコメント" })).not.toBeInTheDocument();
+
+    fireEvent.change(screen.getByRole("combobox", { name: "コメントセット" }), {
+      target: { value: "comment-set-uncategorized" }
+    });
+    expect(await screen.findByRole("button", { name: "コメント: 全体で使うコメント" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "コメント: 観察結果に触れています。" })).not.toBeInTheDocument();
+
+    fireEvent.change(screen.getByRole("combobox", { name: "コメント複製先" }), { target: { value: reportSetId } });
+    fireEvent.click(screen.getByRole("button", { name: "コメントを複製: 全体で使うコメント" }));
+
+    fireEvent.change(screen.getByRole("combobox", { name: "コメントセット" }), { target: { value: reportSetId } });
+    expect(await screen.findByRole("button", { name: "コメント: 観察結果に触れています。" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "コメント: 全体で使うコメント" })).toBeInTheDocument();
   });
 
   it("adds a document folder, lists PDF and docx documents, previews metadata, and opens the selected document", async () => {
@@ -463,7 +584,7 @@ describe("App", () => {
     }
   });
 
-  it("switches between local search and AGENT with Ctrl+Tab and moves focus", async () => {
+  it("cycles through local search, AGENT, and comments with Ctrl+Tab", async () => {
     render(<App />);
     await waitForInitialAppLoad();
 
@@ -475,6 +596,42 @@ describe("App", () => {
     expect(screen.getByRole("button", { name: "AGENT" })).toHaveAttribute("aria-pressed", "true");
 
     fireEvent.keyDown(main, { key: "Tab", ctrlKey: true });
+
+    expect(screen.getByRole("button", { name: "コメント" })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByRole("region", { name: "コメント検索" })).toBeInTheDocument();
+
+    fireEvent.keyDown(main, { key: "Tab", ctrlKey: true });
+
+    const searchInput = screen.getByRole("textbox", { name: "候補検索" });
+    await waitFor(() => expect(searchInput).toHaveFocus());
+    expect(screen.getByRole("button", { name: "ローカル検索" })).toHaveAttribute("aria-pressed", "true");
+  });
+
+  it("switches from comments to local search when Ctrl+Tab is received by the window", async () => {
+    render(<App />);
+    await waitForInitialAppLoad();
+
+    fireEvent.click(screen.getByRole("button", { name: "コメント" }));
+    expect(screen.getByRole("button", { name: "コメント" })).toHaveAttribute("aria-pressed", "true");
+
+    fireEvent.keyDown(window, { key: "Tab", ctrlKey: true });
+
+    const searchInput = screen.getByRole("textbox", { name: "候補検索" });
+    await waitFor(() => expect(searchInput).toHaveFocus());
+    expect(screen.getByRole("button", { name: "ローカル検索" })).toHaveAttribute("aria-pressed", "true");
+  });
+
+  it("switches from a focused comment body textarea to local search with Ctrl+Tab", async () => {
+    render(<App />);
+    await waitForInitialAppLoad();
+
+    fireEvent.click(screen.getByRole("button", { name: "コメント" }));
+    fireEvent.click(screen.getByRole("button", { name: "新規コメント" }));
+    const commentBody = screen.getByRole("textbox", { name: "コメント本文" });
+    commentBody.focus();
+    expect(commentBody).toHaveFocus();
+
+    fireEvent.keyDown(commentBody, { key: "Tab", ctrlKey: true });
 
     const searchInput = screen.getByRole("textbox", { name: "候補検索" });
     await waitFor(() => expect(searchInput).toHaveFocus());

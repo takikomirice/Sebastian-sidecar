@@ -20,7 +20,8 @@ mod document_text;
 mod sqlite_repository;
 
 use sqlite_repository::{
-    AssetKind, AssetRecord, DocumentTextRecord, MaterialSetRecord, PartRecord, SqliteRepository,
+    AssetKind, AssetRecord, CommentRecord, CommentSetRecord, DocumentTextRecord, MaterialSetRecord,
+    PartRecord, SqliteRepository,
 };
 
 #[cfg(target_os = "windows")]
@@ -118,6 +119,99 @@ impl From<PartRecord> for PartDto {
             last_used_at: value.last_used_at,
             use_count: Some(value.use_count),
             is_favorite: Some(value.is_favorite),
+        }
+    }
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CommentDto {
+    id: String,
+    comment_set_id: String,
+    title: String,
+    body: String,
+    category: String,
+    tags: Vec<String>,
+    is_favorite: bool,
+    created_at: String,
+    updated_at: String,
+    last_used_at: Option<String>,
+}
+
+impl TryFrom<CommentDto> for CommentRecord {
+    type Error = String;
+
+    fn try_from(value: CommentDto) -> Result<Self, Self::Error> {
+        let tags_json = serde_json::to_string(&value.tags)
+            .map_err(|error| format!("コメントのタグを保存用JSONへ変換できませんでした: {error}"))?;
+
+        Ok(Self {
+            id: value.id,
+            comment_set_id: value.comment_set_id,
+            title: value.title,
+            body: value.body,
+            category: value.category,
+            tags_json,
+            is_favorite: value.is_favorite,
+            created_at: value.created_at,
+            updated_at: value.updated_at,
+            last_used_at: value.last_used_at,
+        })
+    }
+}
+
+impl From<CommentRecord> for CommentDto {
+    fn from(value: CommentRecord) -> Self {
+        let tags = serde_json::from_str::<Vec<String>>(&value.tags_json).unwrap_or_else(|error| {
+            eprintln!("Stored comment tags are invalid JSON: {error}");
+            Vec::new()
+        });
+
+        Self {
+            id: value.id,
+            comment_set_id: value.comment_set_id,
+            title: value.title,
+            body: value.body,
+            category: value.category,
+            tags,
+            is_favorite: value.is_favorite,
+            created_at: value.created_at,
+            updated_at: value.updated_at,
+            last_used_at: value.last_used_at,
+        }
+    }
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CommentSetDto {
+    id: String,
+    name: String,
+    created_at: String,
+    updated_at: String,
+    last_used_at: Option<String>,
+}
+
+impl From<CommentSetRecord> for CommentSetDto {
+    fn from(value: CommentSetRecord) -> Self {
+        Self {
+            id: value.id,
+            name: value.name,
+            created_at: value.created_at,
+            updated_at: value.updated_at,
+            last_used_at: value.last_used_at,
+        }
+    }
+}
+
+impl From<CommentSetDto> for CommentSetRecord {
+    fn from(value: CommentSetDto) -> Self {
+        Self {
+            id: value.id,
+            name: value.name,
+            created_at: value.created_at,
+            updated_at: value.updated_at,
+            last_used_at: value.last_used_at,
         }
     }
 }
@@ -451,6 +545,61 @@ fn sqlite_save_part(repository: State<'_, SqliteRepository>, part: PartDto) -> R
 #[tauri::command]
 fn sqlite_delete_part(repository: State<'_, SqliteRepository>, id: String) -> Result<(), String> {
     repository.delete_part(&id)
+}
+
+#[tauri::command]
+fn sqlite_list_comments(repository: State<'_, SqliteRepository>) -> Result<Vec<CommentDto>, String> {
+    repository
+        .list_comments()
+        .map(|comments| comments.into_iter().map(CommentDto::from).collect())
+}
+
+#[tauri::command]
+fn sqlite_list_comment_sets(
+    repository: State<'_, SqliteRepository>,
+) -> Result<Vec<CommentSetDto>, String> {
+    repository
+        .list_comment_sets()
+        .map(|comment_sets| comment_sets.into_iter().map(CommentSetDto::from).collect())
+}
+
+#[tauri::command]
+fn sqlite_save_comment(
+    repository: State<'_, SqliteRepository>,
+    comment: CommentDto,
+) -> Result<(), String> {
+    let record = CommentRecord::try_from(comment)?;
+    repository.save_comment(&record)
+}
+
+#[tauri::command]
+fn sqlite_save_comment_set(
+    repository: State<'_, SqliteRepository>,
+    comment_set: CommentSetDto,
+) -> Result<(), String> {
+    repository.save_comment_set(&CommentSetRecord::from(comment_set))
+}
+
+#[tauri::command]
+fn sqlite_delete_comment(repository: State<'_, SqliteRepository>, id: String) -> Result<(), String> {
+    repository.delete_comment(&id)
+}
+
+#[tauri::command]
+fn sqlite_delete_comment_set(
+    repository: State<'_, SqliteRepository>,
+    id: String,
+) -> Result<(), String> {
+    repository.delete_comment_set(&id)
+}
+
+#[tauri::command]
+fn sqlite_update_comment_last_used_at(
+    repository: State<'_, SqliteRepository>,
+    id: String,
+    last_used_at: String,
+) -> Result<(), String> {
+    repository.update_comment_last_used_at(&id, &last_used_at)
 }
 
 #[tauri::command]
@@ -1059,6 +1208,13 @@ pub fn run() {
             sqlite_list_parts,
             sqlite_save_part,
             sqlite_delete_part,
+            sqlite_list_comments,
+            sqlite_list_comment_sets,
+            sqlite_save_comment,
+            sqlite_save_comment_set,
+            sqlite_delete_comment,
+            sqlite_delete_comment_set,
+            sqlite_update_comment_last_used_at,
             sqlite_list_material_sets,
             sqlite_save_material_set,
             sqlite_delete_material_set,
@@ -1287,8 +1443,10 @@ mod tests {
 #[cfg(test)]
 mod sqlite_repository_tests {
     use super::sqlite_repository::{
-        AssetKind, AssetRecord, DocumentTextStatus, PartRecord, SqliteRepository,
+        AssetKind, AssetRecord, CommentSetRecord, DocumentTextStatus, PartRecord,
+        SqliteRepository,
     };
+    use rusqlite::Connection;
     use std::{
         fs,
         io::Write,
@@ -1398,6 +1556,31 @@ mod sqlite_repository_tests {
             last_used_at: None,
             use_count: 0,
             is_favorite: false,
+        }
+    }
+
+    fn sample_comment(id: &str) -> super::sqlite_repository::CommentRecord {
+        super::sqlite_repository::CommentRecord {
+            id: id.to_string(),
+            comment_set_id: "comment-set-uncategorized".to_string(),
+            title: "根拠が明確".to_string(),
+            body: "資料から読み取った根拠を使って説明できています。".to_string(),
+            category: "フィードバック".to_string(),
+            tags_json: "[\"資料読解\",\"根拠\"]".to_string(),
+            is_favorite: false,
+            created_at: "2026-06-15T00:00:00.000Z".to_string(),
+            updated_at: "2026-06-15T00:00:00.000Z".to_string(),
+            last_used_at: None,
+        }
+    }
+
+    fn sample_comment_set(id: &str) -> CommentSetRecord {
+        CommentSetRecord {
+            id: id.to_string(),
+            name: "レポート採点".to_string(),
+            created_at: "2026-06-15T00:00:00.000Z".to_string(),
+            updated_at: "2026-06-15T00:00:00.000Z".to_string(),
+            last_used_at: Some("2026-06-15T00:00:00.000Z".to_string()),
         }
     }
 
@@ -1861,6 +2044,209 @@ mod sqlite_repository_tests {
             .list_parts()
             .expect("parts should load after delete")
             .is_empty());
+
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn sqlite_repository_saves_updates_copies_and_deletes_comments_without_touching_parts() {
+        let (repository, path) = open_repository("comments");
+
+        repository
+            .save_material_set(&super::sqlite_repository::MaterialSetRecord {
+                id: "set-1".to_string(),
+                name: "生物基礎".to_string(),
+                description: "".to_string(),
+                agent_instructions: "".to_string(),
+                created_at: "2026-06-15T00:00:00.000Z".to_string(),
+                updated_at: "2026-06-15T00:00:00.000Z".to_string(),
+                last_used_at: Some("2026-06-15T00:00:00.000Z".to_string()),
+            })
+            .expect("material set should save");
+        repository
+            .save_part(&sample_part("part-1"))
+            .expect("part should save");
+        repository
+            .add_material_set_part("set-1", "part-1")
+            .expect("part should link");
+
+        repository
+            .save_comment(&sample_comment("comment-1"))
+            .expect("comment should save");
+        repository
+            .save_comment(&super::sqlite_repository::CommentRecord {
+                title: "更新コメント".to_string(),
+                is_favorite: true,
+                updated_at: "2026-06-15T01:00:00.000Z".to_string(),
+                ..sample_comment("comment-1")
+            })
+            .expect("comment should update");
+        repository
+            .update_comment_last_used_at("comment-1", "2026-06-15T02:00:00.000Z")
+            .expect("last used should update");
+
+        let comments = repository.list_comments().expect("comments should load");
+        let part_ids = repository
+            .list_material_set_part_ids("set-1")
+            .expect("part links should load");
+
+        assert_eq!(comments.len(), 1);
+        assert_eq!(comments[0].title, "更新コメント");
+        assert!(comments[0].is_favorite);
+        assert_eq!(
+            comments[0].last_used_at,
+            Some("2026-06-15T02:00:00.000Z".to_string())
+        );
+        assert_eq!(part_ids, vec!["part-1".to_string()]);
+
+        repository
+            .delete_comment("comment-1")
+            .expect("comment should delete");
+
+        assert!(repository
+            .list_comments()
+            .expect("comments should load after delete")
+            .is_empty());
+        assert_eq!(
+            repository
+                .list_material_set_part_ids("set-1")
+                .expect("part links should remain"),
+            vec!["part-1".to_string()]
+        );
+
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn sqlite_repository_saves_updates_and_deletes_comment_sets_without_deleting_comments() {
+        let (repository, path) = open_repository("comment-sets");
+
+        repository
+            .save_comment_set(&sample_comment_set("comment-set-report"))
+            .expect("comment set should save");
+        repository
+            .save_comment_set(&CommentSetRecord {
+                name: "ノートチェック".to_string(),
+                updated_at: "2026-06-15T01:00:00.000Z".to_string(),
+                ..sample_comment_set("comment-set-report")
+            })
+            .expect("comment set should update");
+        repository
+            .save_comment(&super::sqlite_repository::CommentRecord {
+                id: "comment-in-set".to_string(),
+                comment_set_id: "comment-set-report".to_string(),
+                body: "考察が具体的です。".to_string(),
+                ..sample_comment("comment-in-set")
+            })
+            .expect("comment should save in comment set");
+
+        let comment_sets = repository
+            .list_comment_sets()
+            .expect("comment sets should load");
+        assert_eq!(comment_sets[0].id, "comment-set-uncategorized");
+        assert!(comment_sets.iter().any(|comment_set| {
+            comment_set.id == "comment-set-report" && comment_set.name == "ノートチェック"
+        }));
+        assert_eq!(
+            repository
+                .list_comments()
+                .expect("comments should load before deleting set")
+                .len(),
+            1
+        );
+
+        repository
+            .delete_comment_set("comment-set-uncategorized")
+            .expect("default comment set delete should be ignored");
+        assert!(repository
+            .list_comment_sets()
+            .expect("comment sets should load after default delete")
+            .iter()
+            .any(|comment_set| comment_set.id == "comment-set-uncategorized"));
+
+        repository
+            .delete_comment_set("comment-set-report")
+            .expect("comment set should delete");
+        let comment_sets_after_delete = repository
+            .list_comment_sets()
+            .expect("comment sets should load after delete");
+        let comments_after_delete = repository
+            .list_comments()
+            .expect("comments should load after deleting set");
+        assert!(!comment_sets_after_delete
+            .iter()
+            .any(|comment_set| comment_set.id == "comment-set-report"));
+        assert_eq!(comments_after_delete.len(), 1);
+        assert_eq!(
+            comments_after_delete[0].comment_set_id,
+            "comment-set-uncategorized"
+        );
+
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn sqlite_repository_migrates_existing_comments_into_the_default_comment_set() {
+        let path = test_database_path("old-comments");
+        {
+            let connection = Connection::open(&path).expect("old database should open");
+            connection
+                .execute_batch(
+                    r#"
+CREATE TABLE comments (
+  id TEXT PRIMARY KEY,
+  title TEXT NOT NULL,
+  body TEXT NOT NULL,
+  category TEXT NOT NULL,
+  tags_json TEXT NOT NULL,
+  is_favorite INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  last_used_at TEXT
+);
+
+INSERT INTO comments(
+  id,
+  title,
+  body,
+  category,
+  tags_json,
+  is_favorite,
+  created_at,
+  updated_at,
+  last_used_at
+)
+VALUES (
+  'old-comment',
+  '旧コメント',
+  '旧データのコメント本文',
+  '',
+  '[]',
+  0,
+  '2026-06-15T00:00:00.000Z',
+  '2026-06-15T00:00:00.000Z',
+  NULL
+);
+                    "#,
+                )
+                .expect("old comments schema should be created");
+        }
+
+        let repository =
+            SqliteRepository::new(path.clone()).expect("repository should migrate old comments");
+        let comment_sets = repository
+            .list_comment_sets()
+            .expect("comment sets should load after migration");
+        let comments = repository
+            .list_comments()
+            .expect("comments should load after migration");
+
+        assert!(comment_sets.iter().any(|comment_set| {
+            comment_set.id == "comment-set-uncategorized" && comment_set.name == "未分類"
+        }));
+        assert_eq!(comments.len(), 1);
+        assert_eq!(comments[0].id, "old-comment");
+        assert_eq!(comments[0].comment_set_id, "comment-set-uncategorized");
 
         let _ = fs::remove_file(path);
     }

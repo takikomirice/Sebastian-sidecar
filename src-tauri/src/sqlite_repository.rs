@@ -86,6 +86,33 @@ pub struct PartRecord {
     pub is_favorite: bool,
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CommentRecord {
+    pub id: String,
+    pub comment_set_id: String,
+    pub title: String,
+    pub body: String,
+    pub category: String,
+    pub tags_json: String,
+    pub is_favorite: bool,
+    pub created_at: String,
+    pub updated_at: String,
+    pub last_used_at: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CommentSetRecord {
+    pub id: String,
+    pub name: String,
+    pub created_at: String,
+    pub updated_at: String,
+    pub last_used_at: Option<String>,
+}
+
+const DEFAULT_COMMENT_SET_ID: &str = "comment-set-uncategorized";
+const DEFAULT_COMMENT_SET_NAME: &str = "未分類";
+
 impl AssetKind {
     pub fn as_str(self) -> &'static str {
         match self {
@@ -233,6 +260,33 @@ CREATE TABLE IF NOT EXISTS parts (
 CREATE INDEX IF NOT EXISTS idx_parts_updated_at ON parts(updated_at);
 CREATE INDEX IF NOT EXISTS idx_parts_last_used_at ON parts(last_used_at);
 
+CREATE TABLE IF NOT EXISTS comment_sets (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  last_used_at TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_comment_sets_last_used_at ON comment_sets(last_used_at);
+
+CREATE TABLE IF NOT EXISTS comments (
+  id TEXT PRIMARY KEY,
+  comment_set_id TEXT NOT NULL DEFAULT 'comment-set-uncategorized',
+  title TEXT NOT NULL,
+  body TEXT NOT NULL,
+  category TEXT NOT NULL,
+  tags_json TEXT NOT NULL,
+  is_favorite INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  last_used_at TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_comments_updated_at ON comments(updated_at);
+CREATE INDEX IF NOT EXISTS idx_comments_last_used_at ON comments(last_used_at);
+CREATE INDEX IF NOT EXISTS idx_comments_category ON comments(category);
+
 CREATE TABLE IF NOT EXISTS settings (
   key TEXT PRIMARY KEY,
   value TEXT NOT NULL
@@ -268,6 +322,48 @@ CREATE TABLE IF NOT EXISTS material_set_parts (
                 "#,
             )
             .map_err(|error| format!("SQLiteスキーマを初期化できませんでした: {error}"))?;
+        self.ensure_comment_set_schema(&connection)?;
+        Ok(())
+    }
+
+    fn ensure_comment_set_schema(&self, connection: &Connection) -> Result<(), String> {
+        let has_comment_set_id = connection
+            .prepare("PRAGMA table_info(comments)")
+            .map_err(|error| format!("SQLite commentsスキーマを確認できませんでした: {error}"))?
+            .query_map([], |row| row.get::<_, String>(1))
+            .map_err(|error| format!("SQLite commentsスキーマを読み込めませんでした: {error}"))?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|error| format!("SQLite commentsスキーマ行を変換できませんでした: {error}"))?
+            .iter()
+            .any(|column_name| column_name == "comment_set_id");
+
+        if !has_comment_set_id {
+            connection
+                .execute(
+                    "ALTER TABLE comments ADD COLUMN comment_set_id TEXT NOT NULL DEFAULT 'comment-set-uncategorized'",
+                    [],
+                )
+                .map_err(|error| format!("SQLite commentsへcomment_set_idを追加できませんでした: {error}"))?;
+        }
+
+        connection
+            .execute(
+                "CREATE INDEX IF NOT EXISTS idx_comments_comment_set_id ON comments(comment_set_id)",
+                [],
+            )
+            .map_err(|error| format!("SQLite commentsのcomment_set_id indexを作成できませんでした: {error}"))?;
+
+        connection
+            .execute(
+                r#"
+INSERT INTO comment_sets(id, name, created_at, updated_at, last_used_at)
+VALUES (?1, ?2, datetime('now'), datetime('now'), NULL)
+ON CONFLICT(id) DO NOTHING
+                "#,
+                params![DEFAULT_COMMENT_SET_ID, DEFAULT_COMMENT_SET_NAME],
+            )
+            .map_err(|error| format!("SQLite default comment_setを保存できませんでした: {error}"))?;
+
         Ok(())
     }
 
@@ -795,6 +891,188 @@ ORDER BY updated_at DESC, id ASC
         Ok(())
     }
 
+    pub fn save_comment(&self, comment: &CommentRecord) -> Result<(), String> {
+        let connection = self.connection()?;
+        connection
+            .execute(
+                r#"
+INSERT INTO comments(
+  id,
+  comment_set_id,
+  title,
+  body,
+  category,
+  tags_json,
+  is_favorite,
+  created_at,
+  updated_at,
+  last_used_at
+)
+VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+ON CONFLICT(id) DO UPDATE SET
+  comment_set_id = excluded.comment_set_id,
+  title = excluded.title,
+  body = excluded.body,
+  category = excluded.category,
+  tags_json = excluded.tags_json,
+  is_favorite = excluded.is_favorite,
+  created_at = excluded.created_at,
+  updated_at = excluded.updated_at,
+  last_used_at = excluded.last_used_at
+                "#,
+                params![
+                    comment.id,
+                    comment.comment_set_id,
+                    comment.title,
+                    comment.body,
+                    comment.category,
+                    comment.tags_json,
+                    if comment.is_favorite { 1 } else { 0 },
+                    comment.created_at,
+                    comment.updated_at,
+                    comment.last_used_at,
+                ],
+            )
+            .map_err(|error| format!("SQLite commentsを保存できませんでした: {error}"))?;
+        Ok(())
+    }
+
+    pub fn list_comments(&self) -> Result<Vec<CommentRecord>, String> {
+        let connection = self.connection()?;
+        let mut statement = connection
+            .prepare(
+                r#"
+SELECT id, comment_set_id, title, body, category, tags_json, is_favorite, created_at, updated_at, last_used_at
+FROM comments
+ORDER BY is_favorite DESC, COALESCE(last_used_at, updated_at) DESC, id ASC
+                "#,
+            )
+            .map_err(|error| format!("SQLite commentsクエリを準備できませんでした: {error}"))?;
+        let rows = statement
+            .query_map([], |row| {
+                let is_favorite: i64 = row.get(6)?;
+
+                Ok(CommentRecord {
+                    id: row.get(0)?,
+                    comment_set_id: row.get(1)?,
+                    title: row.get(2)?,
+                    body: row.get(3)?,
+                    category: row.get(4)?,
+                    tags_json: row.get(5)?,
+                    is_favorite: is_favorite != 0,
+                    created_at: row.get(7)?,
+                    updated_at: row.get(8)?,
+                    last_used_at: row.get(9)?,
+                })
+            })
+            .map_err(|error| format!("SQLite commentsを読み込めませんでした: {error}"))?;
+
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(|error| format!("SQLite comments行を変換できませんでした: {error}"))
+    }
+
+    pub fn update_comment_last_used_at(
+        &self,
+        id: &str,
+        last_used_at: &str,
+    ) -> Result<(), String> {
+        let connection = self.connection()?;
+        connection
+            .execute(
+                "UPDATE comments SET last_used_at = ?2 WHERE id = ?1",
+                params![id, last_used_at],
+            )
+            .map_err(|error| format!("SQLite commentの使用日時を更新できませんでした: {error}"))?;
+        Ok(())
+    }
+
+    pub fn delete_comment(&self, id: &str) -> Result<(), String> {
+        let connection = self.connection()?;
+        connection
+            .execute("DELETE FROM comments WHERE id = ?1", params![id])
+            .map_err(|error| format!("SQLite commentを削除できませんでした: {error}"))?;
+        Ok(())
+    }
+
+    pub fn save_comment_set(&self, comment_set: &CommentSetRecord) -> Result<(), String> {
+        let connection = self.connection()?;
+        connection
+            .execute(
+                r#"
+INSERT INTO comment_sets(id, name, created_at, updated_at, last_used_at)
+VALUES (?1, ?2, ?3, ?4, ?5)
+ON CONFLICT(id) DO UPDATE SET
+  name = excluded.name,
+  updated_at = excluded.updated_at,
+  last_used_at = excluded.last_used_at
+                "#,
+                params![
+                    comment_set.id,
+                    comment_set.name,
+                    comment_set.created_at,
+                    comment_set.updated_at,
+                    comment_set.last_used_at,
+                ],
+            )
+            .map_err(|error| format!("SQLite comment_setsを保存できませんでした: {error}"))?;
+        Ok(())
+    }
+
+    pub fn list_comment_sets(&self) -> Result<Vec<CommentSetRecord>, String> {
+        let connection = self.connection()?;
+        let mut statement = connection
+            .prepare(
+                r#"
+SELECT id, name, created_at, updated_at, last_used_at
+FROM comment_sets
+ORDER BY CASE WHEN id = 'comment-set-uncategorized' THEN 0 ELSE 1 END,
+         COALESCE(last_used_at, updated_at) DESC,
+         name ASC
+                "#,
+            )
+            .map_err(|error| format!("SQLite comment_setsクエリを準備できませんでした: {error}"))?;
+        let rows = statement
+            .query_map([], |row| {
+                Ok(CommentSetRecord {
+                    id: row.get(0)?,
+                    name: row.get(1)?,
+                    created_at: row.get(2)?,
+                    updated_at: row.get(3)?,
+                    last_used_at: row.get(4)?,
+                })
+            })
+            .map_err(|error| format!("SQLite comment_setsを読み込めませんでした: {error}"))?;
+
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(|error| format!("SQLite comment_sets行を変換できませんでした: {error}"))
+    }
+
+    pub fn delete_comment_set(&self, id: &str) -> Result<(), String> {
+        if id == DEFAULT_COMMENT_SET_ID {
+            return Ok(());
+        }
+
+        let mut connection = self.connection()?;
+        let transaction = connection
+            .transaction()
+            .map_err(|error| format!("SQLite comment_set削除を開始できませんでした: {error}"))?;
+        transaction
+            .execute(
+                "UPDATE comments SET comment_set_id = ?2 WHERE comment_set_id = ?1",
+                params![id, DEFAULT_COMMENT_SET_ID],
+            )
+            .map_err(|error| {
+                format!("SQLite comment_set内コメントを未分類へ移動できませんでした: {error}")
+            })?;
+        transaction
+            .execute("DELETE FROM comment_sets WHERE id = ?1", params![id])
+            .map_err(|error| format!("SQLite comment_setを削除できませんでした: {error}"))?;
+        transaction
+            .commit()
+            .map_err(|error| format!("SQLite comment_set削除を確定できませんでした: {error}"))?;
+        Ok(())
+    }
+
     pub fn save_material_set(&self, material_set: &MaterialSetRecord) -> Result<(), String> {
         let connection = self.connection()?;
         connection
@@ -1017,4 +1295,5 @@ ORDER BY part_id ASC
         rows.collect::<Result<Vec<_>, _>>()
             .map_err(|error| format!("SQLite material_set_parts行を変換できませんでした: {error}"))
     }
+
 }

@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createTauriSqliteDatabase, type DocumentText } from "./sqliteDatabase";
+import type { CommentItem, CommentSet } from "../comments/commentTypes";
 
 const tauriCoreMock = vi.hoisted(() => ({
   invoke: vi.fn(),
@@ -17,6 +18,29 @@ const sampleDocumentText = (overrides: Partial<DocumentText> = {}): DocumentText
   sourceSize: 128,
   status: "ready",
   errorMessage: null,
+  ...overrides
+});
+
+const sampleComment = (overrides: Partial<CommentItem> = {}): CommentItem => ({
+  id: "comment-1",
+  commentSetId: "comment-set-uncategorized",
+  title: "根拠が明確",
+  body: "資料から読み取った根拠を使って説明できています。",
+  category: "フィードバック",
+  tags: ["資料読解", "根拠"],
+  isFavorite: false,
+  createdAt: "2026-06-15T00:00:00.000Z",
+  updatedAt: "2026-06-15T00:00:00.000Z",
+  lastUsedAt: null,
+  ...overrides
+});
+
+const sampleCommentSet = (overrides: Partial<CommentSet> = {}): CommentSet => ({
+  id: "comment-set-uncategorized",
+  name: "未分類",
+  createdAt: "2026-06-15T00:00:00.000Z",
+  updatedAt: "2026-06-15T00:00:00.000Z",
+  lastUsedAt: null,
   ...overrides
 });
 
@@ -119,5 +143,51 @@ describe("createTauriSqliteDatabase document text API", () => {
       assets: [asset],
       extractedAt: "2026-06-14T02:00:00.000Z"
     });
+  });
+});
+
+describe("createTauriSqliteDatabase comments API", () => {
+  beforeEach(() => {
+    tauriCoreMock.invoke.mockReset();
+    tauriCoreMock.isTauri.mockReset();
+  });
+
+  it("lists, saves, deletes, and marks copied comments through Tauri commands", async () => {
+    tauriCoreMock.invoke.mockResolvedValueOnce([sampleComment()]).mockResolvedValue(undefined);
+    const database = createTauriSqliteDatabase();
+
+    await expect(database.listComments()).resolves.toEqual([sampleComment()]);
+    await database.saveComment(sampleComment({ id: "comment-2" }));
+    await database.updateCommentLastUsedAt("comment-1", "2026-06-15T02:00:00.000Z");
+    await database.deleteComment("comment-1");
+
+    expect(tauriCoreMock.invoke).toHaveBeenCalledWith("sqlite_list_comments");
+    expect(tauriCoreMock.invoke).toHaveBeenCalledWith("sqlite_save_comment", {
+      comment: sampleComment({ id: "comment-2" })
+    });
+    expect(tauriCoreMock.invoke).toHaveBeenCalledWith("sqlite_update_comment_last_used_at", {
+      id: "comment-1",
+      lastUsedAt: "2026-06-15T02:00:00.000Z"
+    });
+    expect(tauriCoreMock.invoke).toHaveBeenCalledWith("sqlite_delete_comment", { id: "comment-1" });
+  });
+
+  it("lists, saves, and deletes comment sets through Tauri commands", async () => {
+    tauriCoreMock.invoke.mockResolvedValueOnce([sampleCommentSet()]).mockResolvedValue(undefined);
+    const database = createTauriSqliteDatabase();
+    const reportSet = sampleCommentSet({ id: "comment-set-report", name: "レポート採点" });
+
+    await expect(database.listCommentSets()).resolves.toEqual([sampleCommentSet()]);
+    await database.saveCommentSet(reportSet);
+    await database.deleteCommentSet("comment-set-report");
+
+    expect(tauriCoreMock.invoke).toHaveBeenCalledWith("sqlite_list_comment_sets");
+    expect(tauriCoreMock.invoke).toHaveBeenCalledWith("sqlite_save_comment_set", {
+      commentSet: reportSet
+    });
+    expect(tauriCoreMock.invoke).toHaveBeenCalledWith("sqlite_delete_comment_set", {
+      id: "comment-set-report"
+    });
+    expect(tauriCoreMock.invoke).not.toHaveBeenCalledWith("sqlite_add_material_set_part", expect.anything());
   });
 });

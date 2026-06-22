@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { Part } from "../../types/part";
+import type { CommentItem } from "../comments/commentTypes";
 import type { SebastianSqliteDatabase } from "./sqliteDatabase";
 import { LOCAL_STORAGE_MIGRATION_META_KEY, migrateLocalStorageToSqlite } from "./localStorageMigration";
 
@@ -50,6 +51,13 @@ const createDatabase = (meta: Record<string, string> = {}): TestDatabase => {
     listParts: vi.fn(async () => []),
     savePart: vi.fn(async () => undefined),
     deletePart: vi.fn(async () => undefined),
+    listComments: vi.fn(async () => []),
+    listCommentSets: vi.fn(async () => []),
+    saveComment: vi.fn(async () => undefined),
+    saveCommentSet: vi.fn(async () => undefined),
+    deleteComment: vi.fn(async () => undefined),
+    deleteCommentSet: vi.fn(async () => undefined),
+    updateCommentLastUsedAt: vi.fn(async () => undefined),
     getSetting: vi.fn(async () => null),
     setSetting: vi.fn(async () => undefined),
     listMaterialSets: vi.fn(async () => []),
@@ -71,6 +79,20 @@ const samplePart = (overrides: Partial<Part> = {}): Part => ({
   body: "この時代の人々は何を大切にしていたのだろうか。",
   createdAt: "2026-06-11T00:00:00.000Z",
   updatedAt: "2026-06-11T00:00:00.000Z",
+  ...overrides
+});
+
+const sampleComment = (overrides: Partial<CommentItem> = {}): CommentItem => ({
+  id: "comment-1",
+  commentSetId: "comment-set-uncategorized",
+  title: "根拠が明確",
+  body: "資料から読み取った根拠を使って説明できています。",
+  category: "フィードバック",
+  tags: ["資料読解", "根拠"],
+  isFavorite: false,
+  createdAt: "2026-06-15T00:00:00.000Z",
+  updatedAt: "2026-06-15T00:00:00.000Z",
+  lastUsedAt: null,
   ...overrides
 });
 
@@ -100,6 +122,10 @@ describe("migrateLocalStorageToSqlite", () => {
       JSON.stringify([{ id: "C:\\Docs", path: "C:\\Docs", addedAt: "2026-06-13T00:00:00.000Z" }])
     );
     storage.setItem("sebastian.parts.v0", JSON.stringify([samplePart()]));
+    storage.setItem(
+      "sebastian.comments.v0",
+      JSON.stringify([{ ...sampleComment(), commentSetId: undefined }])
+    );
     storage.setItem("sebastian.agent.reasoningEffort", "mid");
     storage.setItem("sebastian.agent.adapterKind", "codex");
     const database = createDatabase();
@@ -119,6 +145,14 @@ describe("migrateLocalStorageToSqlite", () => {
       updatedAt: "2026-06-14T00:00:00.000Z"
     });
     expect(database.savePart).toHaveBeenCalledWith(samplePart());
+    expect(database.saveCommentSet).toHaveBeenCalledWith({
+      id: "comment-set-uncategorized",
+      name: "未分類",
+      createdAt: "2026-06-14T00:00:00.000Z",
+      updatedAt: "2026-06-14T00:00:00.000Z",
+      lastUsedAt: null
+    });
+    expect(database.saveComment).toHaveBeenCalledWith(sampleComment());
     expect(database.setSetting).toHaveBeenCalledWith("sebastian.agent.reasoningEffort", "mid");
     expect(database.setSetting).toHaveBeenCalledWith("sebastian.agent.adapterKind", "codex");
     expect(database.setAppMeta).toHaveBeenCalledWith(LOCAL_STORAGE_MIGRATION_META_KEY, "2026-06-14T00:00:00.000Z");

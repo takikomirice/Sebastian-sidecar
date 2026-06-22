@@ -19,4 +19,4 @@ export type AgentThread = {
 
 export type AgentMode = "question" | "transform" | "research";
 
-export type AppMode = "local" | "agent";
+export type AppMode = "comments" | "local" | "agent";

@@ -2,12 +2,18 @@ import { AGENT_REASONING_EFFORT_STORAGE_KEY } from "../ai/agentReasoningEffort";
 import { AGENT_ADAPTER_KIND_STORAGE_KEY } from "../ai/aiAdapterFactory";
 import type { AssetKind, SebastianSqliteDatabase } from "./sqliteDatabase";
 import type { Part } from "../../types/part";
+import {
+  createDefaultCommentSet,
+  normalizeComment
+} from "../comments/commentsRepository";
+import type { CommentItem } from "../comments/commentTypes";
 
 export const LOCAL_STORAGE_MIGRATION_META_KEY = "localStorageMigration.v0.completedAt";
 
 const IMAGE_FOLDERS_STORAGE_KEY = "sebastian.imageFolders.v0";
 const DOCUMENT_FOLDERS_STORAGE_KEY = "sebastian.documentFolders.v0";
 const PARTS_STORAGE_KEY = "sebastian.parts.v0";
+const COMMENTS_STORAGE_KEY = "sebastian.comments.v0";
 const SETTINGS_STORAGE_KEYS = [AGENT_REASONING_EFFORT_STORAGE_KEY, AGENT_ADAPTER_KIND_STORAGE_KEY] as const;
 
 type StoredFolder = {
@@ -50,6 +56,29 @@ const isStoredPart = (value: unknown): value is Part => {
     (value.lastUsedAt === undefined || typeof value.lastUsedAt === "string") &&
     (value.useCount === undefined || typeof value.useCount === "number") &&
     (value.isFavorite === undefined || typeof value.isFavorite === "boolean")
+  );
+};
+
+type StoredComment = Omit<CommentItem, "commentSetId"> & {
+  commentSetId?: string;
+};
+
+const isStoredComment = (value: unknown): value is StoredComment => {
+  if (!isRecord(value)) {
+    return false;
+  }
+
+  return (
+    typeof value.id === "string" &&
+    (value.commentSetId === undefined || typeof value.commentSetId === "string") &&
+    typeof value.title === "string" &&
+    typeof value.body === "string" &&
+    typeof value.category === "string" &&
+    isStringArray(value.tags) &&
+    typeof value.isFavorite === "boolean" &&
+    typeof value.createdAt === "string" &&
+    typeof value.updatedAt === "string" &&
+    (value.lastUsedAt === null || typeof value.lastUsedAt === "string")
   );
 };
 
@@ -132,12 +161,21 @@ export const migrateLocalStorageToSqlite = async (
   const imageFolders = parseArray(storage, IMAGE_FOLDERS_STORAGE_KEY, isStoredFolder);
   const documentFolders = parseArray(storage, DOCUMENT_FOLDERS_STORAGE_KEY, isStoredFolder);
   const parts = parseArray(storage, PARTS_STORAGE_KEY, isStoredPart);
+  const comments = parseArray(storage, COMMENTS_STORAGE_KEY, isStoredComment).map(normalizeComment);
 
   await migrateFolders(database, "image", imageFolders, migratedAt);
   await migrateFolders(database, "document", documentFolders, migratedAt);
 
   for (const part of parts) {
     await database.savePart(part);
+  }
+
+  if (comments.length > 0) {
+    await database.saveCommentSet(createDefaultCommentSet(migratedAt));
+
+    for (const comment of comments) {
+      await database.saveComment(comment);
+    }
   }
 
   await migrateSettings(database, storage);
