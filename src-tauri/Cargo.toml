@@ -1,6 +1,6 @@
 [package]
 name = "sebastian"
-version = "0.1.5"
+version = "0.1.6"
 description = "Sebastian desktop sidecar app"
 authors = ["Sebastian contributors"]
 edition = "2021"

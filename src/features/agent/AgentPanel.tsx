@@ -1,4 +1,4 @@
-import { Send } from "lucide-react";
+import { FolderOpen, RefreshCw, Send } from "lucide-react";
 import type { KeyboardEvent, RefObject } from "react";
 import { IconButton } from "../../components/IconButton";
 import type { AgentReasoningEffort } from "../ai/agentReasoningEffort";
@@ -11,7 +11,10 @@ const AGENT_ANSWER_PLACEHOLDER = "ここにAGENTの回答が入ります。編�
 
 type AgentPanelProps = {
   adapterKind: AgentAdapterKind;
+  appDiagnostics: AppDiagnosticsView | null;
+  appDiagnosticsError: string;
   isAdapterSelectEnabled: boolean;
+  isAppDiagnosticsRunning: boolean;
   reasoningEffort: AgentReasoningEffort;
   threads: AgentThread[];
   activeThreadId: string;
@@ -25,6 +28,8 @@ type AgentPanelProps = {
   error: string;
   inputRef: RefObject<HTMLTextAreaElement>;
   onAdapterKindChange: (kind: AgentAdapterKind) => void;
+  onGetAppDiagnostics: () => void;
+  onOpenAppDataDir: () => void;
   onReasoningEffortChange: (effort: AgentReasoningEffort) => void;
   onRunDiagnostics: () => void;
   onThreadSelect: (threadId: string) => void;
@@ -41,9 +46,25 @@ type AgentPanelProps = {
   isThreadMenuOpen: boolean;
 };
 
+export type AppDiagnosticsView = {
+  appVersion: string;
+  productName: string;
+  identifier: string;
+  appDataDir: string;
+  sqliteDatabasePath: string;
+  sqliteDatabaseExists: boolean;
+  appMetaReadable: boolean;
+  appMetaError: string | null;
+};
+
+const getFileNameFromPath = (path: string): string => path.split(/[\\/]/).filter(Boolean).pop() ?? path;
+
 export const AgentPanel = ({
   adapterKind,
+  appDiagnostics,
+  appDiagnosticsError,
   isAdapterSelectEnabled,
+  isAppDiagnosticsRunning,
   reasoningEffort,
   threads,
   activeThreadId,
@@ -57,6 +78,8 @@ export const AgentPanel = ({
   error,
   inputRef,
   onAdapterKindChange,
+  onGetAppDiagnostics,
+  onOpenAppDataDir,
   onReasoningEffortChange,
   onRunDiagnostics,
   onThreadSelect,
@@ -173,6 +196,47 @@ export const AgentPanel = ({
             </button>
           </div>
         ) : null}
+      </div>
+
+      <div aria-label="データ保存先" className="appDiagnosticsPanel" role="group">
+        <div className="appDiagnosticsHeader">
+          <strong>データ保存先</strong>
+          <div className="appDiagnosticsActions">
+            <button
+              className="button appDiagnosticsButton"
+              disabled={isAppDiagnosticsRunning}
+              onClick={onGetAppDiagnostics}
+              type="button"
+            >
+              <RefreshCw size={13} aria-hidden="true" />
+              <span>{isAppDiagnosticsRunning ? "確認中" : "確認"}</span>
+            </button>
+            <button className="button appDiagnosticsButton" onClick={onOpenAppDataDir} type="button">
+              <FolderOpen size={13} aria-hidden="true" />
+              <span>フォルダを開く</span>
+            </button>
+          </div>
+        </div>
+        {appDiagnostics ? (
+          <dl className="appDiagnosticsDetails">
+            <div>
+              <dt>version</dt>
+              <dd>{appDiagnostics.appVersion}</dd>
+            </div>
+            <div>
+              <dt>SQLite</dt>
+              <dd>
+                <span>{getFileNameFromPath(appDiagnostics.sqliteDatabasePath)}</span>
+                <span className="appDiagnosticsPath">{appDiagnostics.sqliteDatabasePath}</span>
+              </dd>
+            </div>
+            <div>
+              <dt>DB</dt>
+              <dd>{appDiagnostics.sqliteDatabaseExists ? "DBあり" : "DBなし"}</dd>
+            </div>
+          </dl>
+        ) : null}
+        {appDiagnosticsError ? <p className="appDiagnosticsError">{appDiagnosticsError}</p> : null}
       </div>
 
       <label className="agentInputLabel">

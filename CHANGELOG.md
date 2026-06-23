@@ -2,6 +2,23 @@
 
 このプロジェクトの主な変更はこのファイルに記録します。
 
+## [0.1.6] - 2026-06-23
+
+### Added
+
+- AGENTモードにデータ保存先診断UIを追加
+- アプリバージョン、SQLiteパス、DB存在有無、app_meta読込可否を返すTauri commandを追加
+- OSのファイルエクスプローラで `app_data_dir` を開くTauri commandを追加
+- Windowsインストーラ更新検証手順を `docs/windows-installer-upgrade.md` に追加
+- Tauri updater plugin の将来導入メモを `docs/updater-plan.md` に追加
+
+### Changed
+
+- Windows bundle target をNSIS優先に整理し、通常テスト用インストーラを `*-setup.exe` に統一
+- NSIS installMode を一般ユーザー権限で扱いやすい `currentUser` として明示
+- `identifier: "jp.local.sebastian"` と `productName: "Sebastian"` を維持し、変更禁止の注意をREADMEへ追記
+- v0.1.6ではTauri updater pluginを実装せず、Windowsインストーラ自体の更新挙動と `app_data_dir/sebastian.sqlite` の保持確認を優先
+
 ## [0.1.5] - 2026-06-22
 
 ### Added

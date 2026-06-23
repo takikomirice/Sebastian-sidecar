@@ -13,7 +13,7 @@ use std::{
     process::Command,
     time::UNIX_EPOCH,
 };
-use tauri::{Manager, PhysicalPosition, State};
+use tauri::{AppHandle, Manager, PhysicalPosition, State};
 
 mod codex_app_server;
 mod document_text;
@@ -142,8 +142,9 @@ impl TryFrom<CommentDto> for CommentRecord {
     type Error = String;
 
     fn try_from(value: CommentDto) -> Result<Self, Self::Error> {
-        let tags_json = serde_json::to_string(&value.tags)
-            .map_err(|error| format!("コメントのタグを保存用JSONへ変換できませんでした: {error}"))?;
+        let tags_json = serde_json::to_string(&value.tags).map_err(|error| {
+            format!("コメントのタグを保存用JSONへ変換できませんでした: {error}")
+        })?;
 
         Ok(Self {
             id: value.id,
@@ -252,6 +253,62 @@ struct WorkAreaBounds {
     x: i32,
     y: i32,
     width: u32,
+}
+
+#[derive(Clone)]
+struct AppDiagnosticsInput {
+    app_version: String,
+    product_name: String,
+    identifier: String,
+    app_data_dir: PathBuf,
+    sqlite_database_path: PathBuf,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AppDiagnostics {
+    app_version: String,
+    product_name: String,
+    identifier: String,
+    app_data_dir: String,
+    sqlite_database_path: String,
+    sqlite_database_exists: bool,
+    app_meta_readable: bool,
+    app_meta_error: Option<String>,
+}
+
+fn sqlite_database_path(app_data_dir: &Path) -> PathBuf {
+    app_data_dir.join("sebastian.sqlite")
+}
+
+fn path_to_diagnostic_string(path: &Path) -> String {
+    path.to_string_lossy().to_string()
+}
+
+fn build_app_diagnostics(
+    repository: &SqliteRepository,
+    input: AppDiagnosticsInput,
+) -> AppDiagnostics {
+    let sqlite_database_exists = input.sqlite_database_path.is_file();
+    let app_meta_result = repository.get_app_meta("diagnostics_probe");
+    let (app_meta_readable, app_meta_error) = match app_meta_result {
+        Ok(_) => (true, None),
+        Err(error) => {
+            eprintln!("SQLite app_meta diagnostics failed: {error}");
+            (false, Some(error))
+        }
+    };
+
+    AppDiagnostics {
+        app_version: input.app_version,
+        product_name: input.product_name,
+        identifier: input.identifier,
+        app_data_dir: path_to_diagnostic_string(&input.app_data_dir),
+        sqlite_database_path: path_to_diagnostic_string(&input.sqlite_database_path),
+        sqlite_database_exists,
+        app_meta_readable,
+        app_meta_error,
+    }
 }
 
 fn calculate_right_edge_position(work_area: WorkAreaBounds, window_width: u32) -> (i32, i32) {
@@ -398,6 +455,48 @@ async fn codex_agent_diagnostics() -> String {
             eprintln!("Codex App Server diagnostics failed: {error}");
             "Codex接続診断に失敗しました。".to_string()
         })
+}
+
+#[tauri::command]
+fn get_app_diagnostics(
+    app: AppHandle,
+    repository: State<'_, SqliteRepository>,
+) -> Result<AppDiagnostics, String> {
+    let app_data_dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|error| format!("アプリデータディレクトリを取得できませんでした: {error}"))?;
+    let product_name = app
+        .config()
+        .product_name
+        .clone()
+        .unwrap_or_else(|| app.package_info().name.clone());
+
+    Ok(build_app_diagnostics(
+        &repository,
+        AppDiagnosticsInput {
+            app_version: app.package_info().version.to_string(),
+            product_name,
+            identifier: app.config().identifier.clone(),
+            sqlite_database_path: sqlite_database_path(&app_data_dir),
+            app_data_dir,
+        },
+    ))
+}
+
+#[tauri::command]
+fn open_app_data_dir(app: AppHandle) -> Result<(), String> {
+    let app_data_dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|error| format!("アプリデータディレクトリを取得できませんでした: {error}"))?;
+
+    if !app_data_dir.is_dir() {
+        return Err("アプリデータディレクトリが見つかりません。".to_string());
+    }
+
+    open_path_with_default_app(&app_data_dir)
+        .map_err(|error| format!("データ保存先フォルダを開けませんでした: {error}"))
 }
 
 #[tauri::command]
@@ -548,7 +647,9 @@ fn sqlite_delete_part(repository: State<'_, SqliteRepository>, id: String) -> Re
 }
 
 #[tauri::command]
-fn sqlite_list_comments(repository: State<'_, SqliteRepository>) -> Result<Vec<CommentDto>, String> {
+fn sqlite_list_comments(
+    repository: State<'_, SqliteRepository>,
+) -> Result<Vec<CommentDto>, String> {
     repository
         .list_comments()
         .map(|comments| comments.into_iter().map(CommentDto::from).collect())
@@ -581,7 +682,10 @@ fn sqlite_save_comment_set(
 }
 
 #[tauri::command]
-fn sqlite_delete_comment(repository: State<'_, SqliteRepository>, id: String) -> Result<(), String> {
+fn sqlite_delete_comment(
+    repository: State<'_, SqliteRepository>,
+    id: String,
+) -> Result<(), String> {
     repository.delete_comment(&id)
 }
 
@@ -1172,7 +1276,7 @@ pub fn run() {
             let app_data_dir = app.path().app_data_dir().map_err(|error| {
                 format!("アプリデータディレクトリを取得できませんでした: {error}")
             })?;
-            let sqlite_repository = SqliteRepository::new(app_data_dir.join("sebastian.sqlite"))?;
+            let sqlite_repository = SqliteRepository::new(sqlite_database_path(&app_data_dir))?;
             app.manage(sqlite_repository);
 
             if let Err(error) = position_main_window_at_right_edge(app) {
@@ -1192,6 +1296,8 @@ pub fn run() {
             open_document_file,
             codex_agent_turn,
             codex_agent_diagnostics,
+            get_app_diagnostics,
+            open_app_data_dir,
             sqlite_get_app_meta,
             sqlite_set_app_meta,
             sqlite_get_setting,
@@ -1443,9 +1549,9 @@ mod tests {
 #[cfg(test)]
 mod sqlite_repository_tests {
     use super::sqlite_repository::{
-        AssetKind, AssetRecord, CommentSetRecord, DocumentTextStatus, PartRecord,
-        SqliteRepository,
+        AssetKind, AssetRecord, CommentSetRecord, DocumentTextStatus, PartRecord, SqliteRepository,
     };
+    use super::{build_app_diagnostics, sqlite_database_path, AppDiagnosticsInput};
     use rusqlite::Connection;
     use std::{
         fs,
@@ -1600,6 +1706,80 @@ mod sqlite_repository_tests {
         );
 
         let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn sqlite_database_path_uses_app_data_dir() {
+        let app_data_dir =
+            PathBuf::from("C:\\Users\\teacher\\AppData\\Roaming\\jp.local.sebastian");
+
+        assert_eq!(
+            sqlite_database_path(&app_data_dir),
+            app_data_dir.join("sebastian.sqlite")
+        );
+    }
+
+    #[test]
+    fn build_app_diagnostics_reports_existing_sqlite_and_readable_app_meta() {
+        let (repository, path) = open_repository("diagnostics-existing");
+        let app_data_dir = path
+            .parent()
+            .expect("test database should have parent")
+            .to_path_buf();
+        repository
+            .set_app_meta("diagnostics_test", "ok")
+            .expect("app meta should save");
+
+        let diagnostics = build_app_diagnostics(
+            &repository,
+            AppDiagnosticsInput {
+                app_version: "0.1.6".to_string(),
+                product_name: "Sebastian".to_string(),
+                identifier: "jp.local.sebastian".to_string(),
+                app_data_dir: app_data_dir.clone(),
+                sqlite_database_path: path.clone(),
+            },
+        );
+
+        assert_eq!(diagnostics.app_version, "0.1.6");
+        assert_eq!(diagnostics.product_name, "Sebastian");
+        assert_eq!(diagnostics.identifier, "jp.local.sebastian");
+        assert_eq!(diagnostics.app_data_dir, app_data_dir.to_string_lossy());
+        assert_eq!(diagnostics.sqlite_database_path, path.to_string_lossy());
+        assert!(diagnostics.sqlite_database_exists);
+        assert!(diagnostics.app_meta_readable);
+        assert_eq!(diagnostics.app_meta_error, None);
+
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn build_app_diagnostics_reports_missing_sqlite_and_app_meta_error() {
+        let (repository, path) = open_repository("diagnostics-missing");
+        let app_data_dir = path
+            .parent()
+            .expect("test database should have parent")
+            .to_path_buf();
+        fs::remove_file(&path).expect("test database should be removed");
+
+        let diagnostics = build_app_diagnostics(
+            &repository,
+            AppDiagnosticsInput {
+                app_version: "0.1.6".to_string(),
+                product_name: "Sebastian".to_string(),
+                identifier: "jp.local.sebastian".to_string(),
+                app_data_dir,
+                sqlite_database_path: path,
+            },
+        );
+
+        assert!(!diagnostics.sqlite_database_exists);
+        assert!(!diagnostics.app_meta_readable);
+        assert!(diagnostics
+            .app_meta_error
+            .as_deref()
+            .unwrap_or("")
+            .contains("app_meta"));
     }
 
     #[test]

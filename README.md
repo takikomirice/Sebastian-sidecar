@@ -4,6 +4,21 @@ Sebastian は、教員が Word などで授業プリントを作る横に置い�
 
 Sebastian は Word 代替ではありません。プリント本体の編集、保存、体裁調整は Word などの主役アプリで行い、Sebastian は素材検索、内容確認、コピー、短い相談を支援します。
 
+## v0.1.6
+
+v0.1.6 は、Windowsインストーラ更新挙動の改善 / データ保存先診断のリリースです。
+
+- Windowsの通常テスト用インストーラをNSIS `*-setup.exe` に整理
+- NSISを一般ユーザー権限で扱える `currentUser` インストールとして明示
+- MSIは通常テスト対象から外し、必要時だけ別途確認する方針に変更
+- AGENTモードに「データ保存先」診断を追加
+- アプリバージョン、SQLiteパス、DB存在有無をアプリ内で確認可能に変更
+- データ保存先フォルダをOSのファイルエクスプローラで開く操作を追加
+
+`identifier: "jp.local.sebastian"` は保存先や既存インストール判定に影響するため変更禁止です。`productName: "Sebastian"` も不用意に変更しないでください。
+
+Tauri updater plugin による自動更新は v0.1.6 では実装していません。まずWindowsインストーラ自体の更新挙動と `app_data_dir/sebastian.sqlite` の保持確認を優先します。
+
 ## v0.1.5
 
 v0.1.5 は、教材セット内ファイルブラウズのリリースです。
@@ -146,7 +161,15 @@ pnpm install
 pnpm tauri build
 ```
 
-生成物は通常 `src-tauri/target/release/bundle/` に出力されます。GitHub Releases への自動公開、Tauri updater、コード署名、Windows SmartScreen 対策は未対応です。
+生成物は通常 `src-tauri/target/release/bundle/nsis/` に出力されます。v0.1.6 以降の通常テストではNSIS `Sebastian_<version>_x64-setup.exe` を使ってください。MSIは通常配布ターゲットから外しています。
+
+`identifier: "jp.local.sebastian"` を変更すると別アプリ扱いになり、保存先や既存インストール検出が変わる可能性があります。Windows更新検証では identifier と productName を維持してください。
+
+SQLiteデータはTauriの `app_data_dir` 配下の `sebastian.sqlite` に保存します。インストーラ更新ではアプリ本体のインストール先更新と、この `app_data_dir/sebastian.sqlite` の保持を分けて確認します。
+
+既存版が入っている状態でNSIS `setup.exe` を実行し、`Already Installed` 画面が出た場合は、設定とSQLiteデータを保持するため `Keep data and update/reinstall` を選んでください。旧文言のインストーラでは `Do not uninstall` を選びます。`Uninstall first (may remove data)` または `Uninstall before installing` を選ぶと、設定やSQLiteデータが消える可能性があります。
+
+GitHub Releases への自動公開、Tauri updater、コード署名、Windows SmartScreen 対策は未対応です。
 
 Sebastian 本体に Codex CLI は同梱しません。AGENT を使う場合は、別途 Codex CLI をインストールし、ログイン済みで `codex` コマンドを実行できる状態にしてください。
 

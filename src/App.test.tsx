@@ -682,6 +682,68 @@ describe("App", () => {
     expect(diagnosticsButton).not.toBeDisabled();
   });
 
+  it("shows app data diagnostics in AGENT mode and opens the data folder", async () => {
+    tauriCoreMock.invoke.mockImplementation((command: string) => {
+      if (command === "get_app_diagnostics") {
+        return Promise.resolve({
+          appVersion: "0.1.6",
+          productName: "Sebastian",
+          identifier: "jp.local.sebastian",
+          appDataDir: "C:\\Users\\teacher\\AppData\\Roaming\\jp.local.sebastian",
+          sqliteDatabasePath: "C:\\Users\\teacher\\AppData\\Roaming\\jp.local.sebastian\\sebastian.sqlite",
+          sqliteDatabaseExists: true,
+          appMetaReadable: true,
+          appMetaError: null
+        });
+      }
+
+      if (command === "open_app_data_dir") {
+        return Promise.resolve(null);
+      }
+
+      return Promise.resolve([]);
+    });
+
+    render(<App />);
+    await waitForInitialAppLoad();
+
+    fireEvent.click(screen.getByRole("button", { name: "AGENT" }));
+    const diagnosticsGroup = screen.getByRole("group", { name: "データ保存先" });
+    fireEvent.click(within(diagnosticsGroup).getByRole("button", { name: "確認" }));
+
+    await within(diagnosticsGroup).findByText("0.1.6");
+    expect(within(diagnosticsGroup).getByText("sebastian.sqlite")).toBeInTheDocument();
+    expect(within(diagnosticsGroup).getByText("DBあり")).toBeInTheDocument();
+
+    fireEvent.click(within(diagnosticsGroup).getByRole("button", { name: "フォルダを開く" }));
+
+    await waitFor(() => expect(tauriCoreMock.invoke).toHaveBeenCalledWith("open_app_data_dir"));
+  });
+
+  it("shows a short app data folder error when the Tauri command fails", async () => {
+    const consoleErrorSpy = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      tauriCoreMock.invoke.mockImplementation((command: string) => {
+        if (command === "open_app_data_dir") {
+          return Promise.reject(new Error("denied"));
+        }
+
+        return Promise.resolve([]);
+      });
+
+      render(<App />);
+      await waitForInitialAppLoad();
+
+      fireEvent.click(screen.getByRole("button", { name: "AGENT" }));
+      const diagnosticsGroup = screen.getByRole("group", { name: "データ保存先" });
+      fireEvent.click(within(diagnosticsGroup).getByRole("button", { name: "フォルダを開く" }));
+
+      expect(await within(diagnosticsGroup).findByText("データ保存先を開けませんでした")).toBeInTheDocument();
+    } finally {
+      consoleErrorSpy.mockRestore();
+    }
+  });
+
   it("keeps the material set selector and instruction editor available in AGENT mode", async () => {
     render(<App />);
     await waitForInitialAppLoad();

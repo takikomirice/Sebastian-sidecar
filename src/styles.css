@@ -1038,6 +1038,78 @@ textarea {
   cursor: not-allowed;
 }
 
+.appDiagnosticsPanel {
+  border: 1px solid #d4dde4;
+  border-radius: 4px;
+  display: grid;
+  gap: 5px;
+  padding: 6px;
+}
+
+.appDiagnosticsHeader {
+  align-items: center;
+  display: grid;
+  gap: 6px;
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+
+.appDiagnosticsHeader strong {
+  color: #23313d;
+  font-size: 0.72rem;
+  font-weight: 700;
+}
+
+.appDiagnosticsActions {
+  display: flex;
+  gap: 4px;
+}
+
+.appDiagnosticsButton {
+  min-height: 26px;
+  padding: 3px 6px;
+}
+
+.appDiagnosticsDetails {
+  display: grid;
+  gap: 3px;
+  margin: 0;
+}
+
+.appDiagnosticsDetails div {
+  display: grid;
+  gap: 5px;
+  grid-template-columns: 4.2rem minmax(0, 1fr);
+}
+
+.appDiagnosticsDetails dt {
+  color: #5f6e79;
+  font-size: 0.65rem;
+}
+
+.appDiagnosticsDetails dd {
+  color: #17212b;
+  display: grid;
+  font-size: 0.68rem;
+  gap: 2px;
+  margin: 0;
+  min-width: 0;
+}
+
+.appDiagnosticsPath,
+.appDiagnosticsError {
+  overflow-wrap: anywhere;
+}
+
+.appDiagnosticsPath {
+  color: #5f6e79;
+}
+
+.appDiagnosticsError {
+  color: #a1362b;
+  font-size: 0.68rem;
+  margin: 0;
+}
+
 .agentInputLabel,
 .agentAnswerLabel {
   color: #3a454f;

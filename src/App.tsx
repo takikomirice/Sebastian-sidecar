@@ -15,6 +15,7 @@ import {
   Trash2,
   X
 } from "lucide-react";
+import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { KeyboardEvent } from "react";
 import { createDefaultClipboardAdapter } from "./adapters/clipboard/clipboardAdapter";
@@ -88,6 +89,17 @@ const clipboardAdapter = createDefaultClipboardAdapter();
 
 const IMAGE_PREVIEW_DEFAULT_HEIGHT_PX = 236;
 const DOCX_BODY_PREVIEW_CHAR_LIMIT = 4000;
+
+type AppDiagnostics = {
+  appVersion: string;
+  productName: string;
+  identifier: string;
+  appDataDir: string;
+  sqliteDatabasePath: string;
+  sqliteDatabaseExists: boolean;
+  appMetaReadable: boolean;
+  appMetaError: string | null;
+};
 const BROWSE_PAGE_SIZE = 100;
 
 const formatDate = (isoDate: string): string => new Date(isoDate).toLocaleDateString("ja-JP");
@@ -364,6 +376,9 @@ function App() {
   const [isAgentDiagnosticsRunning, setIsAgentDiagnosticsRunning] = useState(false);
   const [agentStatus, setAgentStatus] = useState("準備完了");
   const [agentError, setAgentError] = useState("");
+  const [appDiagnostics, setAppDiagnostics] = useState<AppDiagnostics | null>(null);
+  const [appDiagnosticsError, setAppDiagnosticsError] = useState("");
+  const [isAppDiagnosticsRunning, setIsAppDiagnosticsRunning] = useState(false);
   const isCopyingImageRef = useRef(false);
   const isReloadingImagesRef = useRef(false);
   const isReloadingDocumentsRef = useRef(false);
@@ -1656,6 +1671,36 @@ function App() {
     }
   };
 
+  const runAppDiagnostics = async (): Promise<void> => {
+    if (isAppDiagnosticsRunning) {
+      return;
+    }
+
+    setIsAppDiagnosticsRunning(true);
+    setAppDiagnosticsError("");
+
+    try {
+      const diagnostics = await invoke<AppDiagnostics>("get_app_diagnostics");
+      setAppDiagnostics(diagnostics);
+    } catch (error) {
+      console.error("Failed to get app diagnostics.", error);
+      setAppDiagnosticsError("データ保存先を確認できませんでした");
+    } finally {
+      setIsAppDiagnosticsRunning(false);
+    }
+  };
+
+  const openAppDataDir = async (): Promise<void> => {
+    setAppDiagnosticsError("");
+
+    try {
+      await invoke("open_app_data_dir");
+    } catch (error) {
+      console.error("Failed to open app data dir.", error);
+      setAppDiagnosticsError("データ保存先を開けませんでした");
+    }
+  };
+
   const updateActiveAgentThread = (updater: (thread: AgentThread) => AgentThread) => {
     if (!activeAgentThread) {
       return;
@@ -2069,12 +2114,15 @@ function App() {
         <AgentPanel
           activeThreadId={activeAgentThread?.id ?? activeAgentThreadId}
           adapterKind={agentAdapterKind}
+          appDiagnostics={appDiagnostics}
+          appDiagnosticsError={appDiagnosticsError}
           answer={activeAgentThread?.answerDraft ?? ""}
           editingThreadId={editingAgentThreadId}
           error={agentError}
           input={agentInput}
           inputRef={agentInputRef}
           isAdapterSelectEnabled={isAgentAdapterSelectEnabled}
+          isAppDiagnosticsRunning={isAppDiagnosticsRunning}
           isDiagnosticsRunning={isAgentDiagnosticsRunning}
           isThreadMenuOpen={isAgentThreadMenuOpen}
           isSending={isAgentSending}
@@ -2094,6 +2142,8 @@ function App() {
           onInputChange={setAgentInput}
           onRenameThread={startRenamingActiveAgentThread}
           onReasoningEffortChange={changeAgentReasoningEffort}
+          onGetAppDiagnostics={runAppDiagnostics}
+          onOpenAppDataDir={openAppDataDir}
           onRunDiagnostics={runAgentDiagnostics}
           onSend={sendAgentPrompt}
           onThreadContextMenu={() => setIsAgentThreadMenuOpen(true)}
