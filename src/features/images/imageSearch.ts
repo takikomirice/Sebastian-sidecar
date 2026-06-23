@@ -1,28 +1,29 @@
 import type { ImageAsset } from "../../types/image";
+import { getQueryTerms, matchesAllQueryTerms, normalizeQueryText } from "../search/queryTerms";
 
 const IMAGE_RESULT_LIMIT = 20;
 
-const normalize = (value: string): string => value.trim().toLocaleLowerCase("ja-JP");
-
 const normalizeExtension = (value: string): string => {
-  const normalizedValue = normalize(value);
+  const normalizedValue = normalizeQueryText(value);
   return normalizedValue.startsWith(".") ? normalizedValue.slice(1) : normalizedValue;
 };
 
 export const matchesImageQuery = (image: ImageAsset, query: string): boolean => {
-  const normalizedQuery = normalize(query);
-
-  if (!normalizedQuery) {
+  if (getQueryTerms(query).length === 0) {
     return true;
   }
 
-  const normalizedExtensionQuery = normalizeExtension(normalizedQuery);
-  const searchableText = [image.fileName, image.parentFolderName, image.parentPath].join(" ");
+  const normalizedExtension = normalizeExtension(image.extension);
+  const searchableText = [
+    image.fileName,
+    image.parentFolderName,
+    image.parentPath,
+    image.extension,
+    normalizedExtension,
+    normalizedExtension ? `.${normalizedExtension}` : ""
+  ].join(" ");
 
-  return (
-    normalize(searchableText).includes(normalizedQuery) ||
-    normalizeExtension(image.extension).includes(normalizedExtensionQuery)
-  );
+  return matchesAllQueryTerms(searchableText, query);
 };
 
 export const getImageSearchResults = (images: ImageAsset[], query: string): ImageAsset[] =>

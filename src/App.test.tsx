@@ -202,16 +202,23 @@ describe("App", () => {
     expect(screen.getByText("資料から読み取った根拠を使って説明できています。")).toBeInTheDocument();
     expect(screen.getByText("★")).toBeInTheDocument();
 
-    fireEvent.change(screen.getByRole("textbox", { name: "コメント検索" }), { target: { value: "資料" } });
-    expect(screen.getByRole("button", { name: "コメント: 資料から読み取った根拠を使って説明できています。" })).toBeInTheDocument();
-    fireEvent.change(screen.getByRole("textbox", { name: "コメント検索" }), { target: { value: "not-found" } });
-    expect(screen.queryByRole("button", { name: "コメント: 資料から読み取った根拠を使って説明できています。" })).not.toBeInTheDocument();
-    fireEvent.change(screen.getByRole("textbox", { name: "コメント検索" }), { target: { value: "" } });
-
+    fireEvent.change(screen.getByRole("textbox", { name: "コメント検索" }), { target: { value: "資料 根拠" } });
+    const searchedComment = screen.getByRole("button", {
+      name: "コメント: 資料から読み取った根拠を使って説明できています。"
+    });
+    expect(searchedComment).toBeInTheDocument();
+    const highlightedTerms = Array.from(searchedComment.querySelectorAll("mark.queryHighlight")).map(
+      (element) => element.textContent
+    );
+    expect(highlightedTerms).toEqual(["資料", "根拠"]);
     fireEvent.click(screen.getByRole("button", { name: "コメントをコピー: 資料から読み取った根拠を使って説明できています。" }));
     await waitFor(() =>
       expect(navigator.clipboard.writeText).toHaveBeenCalledWith("資料から読み取った根拠を使って説明できています。")
     );
+
+    fireEvent.change(screen.getByRole("textbox", { name: "コメント検索" }), { target: { value: "not-found" } });
+    expect(screen.queryByRole("button", { name: "コメント: 資料から読み取った根拠を使って説明できています。" })).not.toBeInTheDocument();
+    fireEvent.change(screen.getByRole("textbox", { name: "コメント検索" }), { target: { value: "" } });
 
     fireEvent.click(screen.getByRole("button", { name: "コメント: 資料から読み取った根拠を使って説明できています。" }));
     const editFavoriteButton = await screen.findByRole("button", { name: "お気に入りを解除" });
@@ -584,44 +591,50 @@ describe("App", () => {
     }
   });
 
-  it("cycles through local search, AGENT, and comments with Ctrl+Tab", async () => {
+  it("switches display modes with Alt+ArrowRight and wraps at the end", async () => {
     render(<App />);
     await waitForInitialAppLoad();
 
-    const main = screen.getByRole("main");
-    fireEvent.keyDown(main, { key: "Tab", ctrlKey: true });
+    fireEvent.keyDown(window, { key: "ArrowRight", altKey: true });
 
     const agentInput = screen.getByRole("textbox", { name: "AGENT入力" });
     await waitFor(() => expect(agentInput).toHaveFocus());
     expect(screen.getByRole("button", { name: "AGENT" })).toHaveAttribute("aria-pressed", "true");
 
-    fireEvent.keyDown(main, { key: "Tab", ctrlKey: true });
+    fireEvent.keyDown(window, { key: "ArrowRight", altKey: true });
 
     expect(screen.getByRole("button", { name: "コメント" })).toHaveAttribute("aria-pressed", "true");
     expect(screen.getByRole("region", { name: "コメント検索" })).toBeInTheDocument();
 
-    fireEvent.keyDown(main, { key: "Tab", ctrlKey: true });
+    fireEvent.keyDown(window, { key: "ArrowRight", altKey: true });
 
     const searchInput = screen.getByRole("textbox", { name: "候補検索" });
     await waitFor(() => expect(searchInput).toHaveFocus());
     expect(screen.getByRole("button", { name: "ローカル検索" })).toHaveAttribute("aria-pressed", "true");
   });
 
-  it("switches from comments to local search when Ctrl+Tab is received by the window", async () => {
+  it("switches display modes with Alt+ArrowLeft and wraps at the beginning", async () => {
     render(<App />);
     await waitForInitialAppLoad();
 
-    fireEvent.click(screen.getByRole("button", { name: "コメント" }));
+    fireEvent.keyDown(window, { key: "ArrowLeft", altKey: true });
     expect(screen.getByRole("button", { name: "コメント" })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByRole("region", { name: "コメント検索" })).toBeInTheDocument();
 
-    fireEvent.keyDown(window, { key: "Tab", ctrlKey: true });
+    fireEvent.keyDown(window, { key: "ArrowLeft", altKey: true });
+
+    const agentInput = screen.getByRole("textbox", { name: "AGENT入力" });
+    await waitFor(() => expect(agentInput).toHaveFocus());
+    expect(screen.getByRole("button", { name: "AGENT" })).toHaveAttribute("aria-pressed", "true");
+
+    fireEvent.keyDown(window, { key: "ArrowLeft", altKey: true });
 
     const searchInput = screen.getByRole("textbox", { name: "候補検索" });
     await waitFor(() => expect(searchInput).toHaveFocus());
     expect(screen.getByRole("button", { name: "ローカル検索" })).toHaveAttribute("aria-pressed", "true");
   });
 
-  it("switches from a focused comment body textarea to local search with Ctrl+Tab", async () => {
+  it("switches display modes with Alt+ArrowRight from a focused comment body textarea", async () => {
     render(<App />);
     await waitForInitialAppLoad();
 
@@ -631,7 +644,7 @@ describe("App", () => {
     commentBody.focus();
     expect(commentBody).toHaveFocus();
 
-    fireEvent.keyDown(commentBody, { key: "Tab", ctrlKey: true });
+    fireEvent.keyDown(window, { key: "ArrowRight", altKey: true });
 
     const searchInput = screen.getByRole("textbox", { name: "候補検索" });
     await waitFor(() => expect(searchInput).toHaveFocus());

@@ -1,4 +1,5 @@
 import type { DocumentText } from "../storage/sqliteDatabase";
+import { getQueryTerms, matchesAllQueryTerms, normalizeQueryText } from "../search/queryTerms";
 import type { DocumentAsset } from "./documentTypes";
 import { normalizeDocumentExtension } from "./documentTypes";
 
@@ -8,8 +9,6 @@ const BODY_SNIPPET_CONTEXT_LENGTH = 18;
 export type DocumentSearchResult = DocumentAsset & {
   textSnippet?: string;
 };
-
-const normalize = (value: string): string => value.trim().toLocaleLowerCase("ja-JP");
 
 const normalizePathForLookup = (value: string): string => value.replace(/\//g, "\\").toLocaleLowerCase("ja-JP");
 
@@ -47,32 +46,26 @@ const getDocumentTextForAsset = (
   document: DocumentAsset
 ): DocumentText | undefined => lookup.get(normalizePathForLookup(document.filePath));
 
-const matchesDocumentBody = (document: DocumentAsset, query: string, documentText?: DocumentText): boolean => {
-  const normalizedQuery = normalize(query);
-
-  if (!normalizedQuery || !isSearchableDocumentText(document, documentText)) {
-    return false;
-  }
-
-  return normalize(documentText.extractedText).includes(normalizedQuery);
-};
-
 const createBodySnippet = (document: DocumentAsset, query: string, documentText?: DocumentText): string | undefined => {
-  const normalizedQuery = normalize(query);
+  const queryTerms = getQueryTerms(query);
 
-  if (!normalizedQuery || !isSearchableDocumentText(document, documentText)) {
+  if (queryTerms.length === 0 || !isSearchableDocumentText(document, documentText)) {
     return undefined;
   }
 
   const displayText = normalizeBodyText(documentText.extractedText);
-  const hitIndex = normalize(displayText).indexOf(normalizedQuery);
+  const normalizedDisplayText = normalizeQueryText(displayText);
+  const bodyHit = queryTerms
+    .map((term) => ({ term, hitIndex: normalizedDisplayText.indexOf(term) }))
+    .filter((hit) => hit.hitIndex >= 0)
+    .sort((left, right) => left.hitIndex - right.hitIndex)[0];
 
-  if (hitIndex < 0) {
+  if (!bodyHit) {
     return undefined;
   }
 
-  const start = Math.max(hitIndex - BODY_SNIPPET_CONTEXT_LENGTH, 0);
-  const end = Math.min(hitIndex + query.trim().length + BODY_SNIPPET_CONTEXT_LENGTH, displayText.length);
+  const start = Math.max(bodyHit.hitIndex - BODY_SNIPPET_CONTEXT_LENGTH, 0);
+  const end = Math.min(bodyHit.hitIndex + bodyHit.term.length + BODY_SNIPPET_CONTEXT_LENGTH, displayText.length);
   const prefix = start > 0 ? "…" : "";
   const suffix = end < displayText.length ? "…" : "";
 
@@ -84,26 +77,23 @@ export const matchesDocumentQuery = (
   query: string,
   documentText?: DocumentText
 ): boolean => {
-  const normalizedQuery = normalize(query);
-
-  if (!normalizedQuery) {
+  if (getQueryTerms(query).length === 0) {
     return true;
   }
 
-  const normalizedExtensionQuery = normalizeDocumentExtension(normalizedQuery);
+  const normalizedExtension = normalizeDocumentExtension(document.extension);
   const searchableText = [
     document.fileName,
     document.parentFolderName,
     document.parentPath,
     document.extension,
-    updatedAtSearchText(document.modifiedAt)
+    normalizedExtension,
+    normalizedExtension.startsWith(".") ? normalizedExtension.slice(1) : normalizedExtension,
+    updatedAtSearchText(document.modifiedAt),
+    isSearchableDocumentText(document, documentText) ? documentText.extractedText : ""
   ].join(" ");
 
-  return (
-    normalize(searchableText).includes(normalizedQuery) ||
-    normalizeDocumentExtension(document.extension).includes(normalizedExtensionQuery) ||
-    matchesDocumentBody(document, query, documentText)
-  );
+  return matchesAllQueryTerms(searchableText, query);
 };
 
 export const getDocumentSearchResults = (

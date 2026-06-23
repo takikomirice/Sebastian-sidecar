@@ -1,6 +1,5 @@
 import type { CommentItem } from "./commentTypes";
-
-const normalize = (value: string): string => value.trim().toLocaleLowerCase("ja-JP");
+import { getQueryTerms, matchesAllQueryTerms } from "../search/queryTerms";
 
 const compareOptionalIsoDesc = (left: string | null, right: string | null): number => {
   if (left && right) {
@@ -19,14 +18,12 @@ const compareOptionalIsoDesc = (left: string | null, right: string | null): numb
 };
 
 export const matchesCommentQuery = (comment: CommentItem, query: string): boolean => {
-  const normalizedQuery = normalize(query);
-
-  if (!normalizedQuery) {
+  if (getQueryTerms(query).length === 0) {
     return true;
   }
 
   const searchableText = [comment.title, comment.body, comment.category, ...comment.tags].join(" ");
-  return normalize(searchableText).includes(normalizedQuery);
+  return matchesAllQueryTerms(searchableText, query);
 };
 
 export const sortCommentsForList = (comments: CommentItem[]): CommentItem[] =>

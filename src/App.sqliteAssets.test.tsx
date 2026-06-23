@@ -85,6 +85,72 @@ const sampleDocxImage = {
   previewFilePath: "C:\\Temp\\sebastian-docx-media\\image1.png"
 };
 
+const sampleSqliteFolder = (kind: "image" | "document", path: string) => ({
+  id: `${kind}:${path}`,
+  kind,
+  path,
+  addedAt: "2026-06-12T00:00:00.000Z",
+  updatedAt: "2026-06-12T00:00:00.000Z"
+});
+
+const createIndexedImages = (count: number) =>
+  Array.from({ length: count }, (_, index) => ({
+    ...sampleImage,
+    id: `C:\\Images\\Browse\\image-${index}.jpg`,
+    fileName: `image-${index}.jpg`,
+    filePath: `C:\\Images\\Browse\\image-${index}.jpg`,
+    parentPath: "C:\\Images\\Browse",
+    parentFolderName: "Browse",
+    modifiedAt: new Date(Date.UTC(2026, 5, index + 1)).toISOString()
+  }));
+
+const createBrowseInvoke = (options: {
+  imageFolders?: unknown[];
+  documentFolders?: unknown[];
+  imageAssets?: unknown[];
+  documentAssets?: unknown[];
+  documentTexts?: unknown[];
+}): ReturnType<typeof vi.fn> =>
+  vi.fn((command: string, args?: { kind?: string }) => {
+    if (command === "sqlite_get_app_meta") {
+      return Promise.resolve("2026-06-14T00:00:00.000Z");
+    }
+
+    if (command === "sqlite_list_asset_folders" && args?.kind === "image") {
+      return Promise.resolve(options.imageFolders ?? []);
+    }
+
+    if (command === "sqlite_list_asset_folders" && args?.kind === "document") {
+      return Promise.resolve(options.documentFolders ?? []);
+    }
+
+    if (command === "sqlite_list_asset_folders") {
+      return Promise.resolve([]);
+    }
+
+    if (command === "sqlite_list_assets" && args?.kind === "image") {
+      return Promise.resolve(options.imageAssets ?? []);
+    }
+
+    if (command === "sqlite_list_assets" && args?.kind === "document") {
+      return Promise.resolve(options.documentAssets ?? []);
+    }
+
+    if (command === "sqlite_list_document_texts") {
+      return Promise.resolve(options.documentTexts ?? []);
+    }
+
+    if (command === "sqlite_list_parts" || command === "sqlite_list_material_sets") {
+      return Promise.resolve([]);
+    }
+
+    if (command === "sqlite_get_setting") {
+      return Promise.resolve(null);
+    }
+
+    return Promise.resolve(undefined);
+  });
+
 const bioMaterialSet = {
   id: "set-bio",
   name: "生物基礎",
@@ -207,6 +273,38 @@ describe("App SQLite asset loading", () => {
     render(<App />);
     fireEvent.change(screen.getByRole("combobox", { name: "検索対象" }), { target: { value: "documents" } });
     await screen.findByText("本文抽出済み");
+
+    fireEvent.click(screen.getByRole("button", { name: "本文をコピー" }));
+
+    await waitFor(() =>
+      expect(navigator.clipboard.writeText).toHaveBeenCalledWith(sampleDocumentText.extractedText)
+    );
+  });
+
+  it("highlights docx query terms in the preview without changing copied body text", async () => {
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: {
+        writeText: vi.fn().mockResolvedValue(undefined)
+      }
+    });
+    const invoke = setupDocumentPreviewInvoke([sampleDocumentText]);
+    const { default: App } = await importSqliteApp(invoke);
+
+    render(<App />);
+    fireEvent.change(screen.getByRole("combobox", { name: "検索対象" }), { target: { value: "documents" } });
+    await screen.findByText("本文抽出済み");
+
+    fireEvent.change(screen.getByRole("textbox", { name: "候補検索" }), {
+      target: { value: "グルコース ATP" }
+    });
+
+    expect(await screen.findByRole("button", { name: "文書候補: cell-respiration.docx" })).toBeInTheDocument();
+    const highlightedTerms = Array.from(document.querySelectorAll("mark.queryHighlight")).map(
+      (element) => element.textContent
+    );
+    expect(highlightedTerms).toContain("グルコース");
+    expect(highlightedTerms).toContain("ATP");
 
     fireEvent.click(screen.getByRole("button", { name: "本文をコピー" }));
 
@@ -743,7 +841,10 @@ describe("App SQLite asset loading", () => {
     fireEvent.change(screen.getByRole("textbox", { name: "候補検索" }), { target: { value: "グルコース" } });
 
     expect(await screen.findByRole("button", { name: "文書候補: cell-respiration.docx" })).toBeInTheDocument();
-    expect(screen.getAllByText("細胞呼吸では、グルコースが分解され、ATPが合成されます。")).not.toHaveLength(0);
+    const bodyTextContainers = Array.from(document.querySelectorAll(".resultSnippet, .bodyPreview")).filter(
+      (element) => element.textContent === sampleDocumentText.extractedText
+    );
+    expect(bodyTextContainers.length).toBeGreaterThan(0);
     expect(invoke).toHaveBeenCalledWith("sqlite_list_document_texts");
     expect(invoke.mock.calls.some(([command]) => command === "scan_document_folder")).toBe(false);
   });
@@ -883,6 +984,384 @@ describe("App SQLite asset loading", () => {
 
     expect(await screen.findByRole("button", { name: "文書候補: cell-respiration.docx" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "文書候補: common-lesson.docx" })).not.toBeInTheDocument();
+  });
+
+  it("lists indexed images for an empty query and loads more than the initial browse page", async () => {
+    const indexedImages = createIndexedImages(105);
+    const invoke = createBrowseInvoke({
+      imageFolders: [sampleSqliteFolder("image", "C:\\Images")],
+      imageAssets: indexedImages
+    });
+    const { default: App } = await importSqliteApp(invoke);
+
+    render(<App />);
+
+    expect(await screen.findByRole("button", { name: "画像候補: image-104.jpg" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "画像候補: image-4.jpg" })).not.toBeInTheDocument();
+    expect(screen.getByText("105件中100件を表示")).toBeInTheDocument();
+    expect(invoke.mock.calls.some(([command]) => command === "scan_image_folder")).toBe(false);
+
+    fireEvent.click(screen.getByRole("button", { name: "さらに表示" }));
+
+    expect(await screen.findByRole("button", { name: "画像候補: image-4.jpg" })).toBeInTheDocument();
+    expect(screen.getByText("105件中105件を表示")).toBeInTheDocument();
+  });
+
+  it("lists indexed documents for an empty query", async () => {
+    const invoke = createBrowseInvoke({
+      documentFolders: [sampleSqliteFolder("document", "C:\\BioDocs")],
+      documentAssets: [sampleDocument, sampleDocxDocument],
+      documentTexts: [sampleDocumentText]
+    });
+    const { default: App } = await importSqliteApp(invoke);
+
+    render(<App />);
+    fireEvent.change(screen.getByRole("combobox", { name: "検索対象" }), { target: { value: "documents" } });
+
+    expect(await screen.findByRole("button", { name: "文書候補: photosynthesis.pdf" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "文書候補: cell-respiration.docx" })).toBeInTheDocument();
+    expect(invoke.mock.calls.some(([command]) => command === "scan_document_folder")).toBe(false);
+  });
+
+  it("filters browse results by folder and searches within the selected folder", async () => {
+    const biologyImage = {
+      ...sampleImage,
+      id: "C:\\Materials\\Biology\\cell.jpg",
+      fileName: "cell.jpg",
+      filePath: "C:\\Materials\\Biology\\cell.jpg",
+      parentPath: "C:\\Materials\\Biology",
+      parentFolderName: "Biology"
+    };
+    const biologyDiagram = {
+      ...sampleImage,
+      id: "C:\\Materials\\Biology\\organ.png",
+      fileName: "organ-cell.png",
+      filePath: "C:\\Materials\\Biology\\Diagrams\\organ.png",
+      parentPath: "C:\\Materials\\Biology\\Diagrams",
+      parentFolderName: "Diagrams"
+    };
+    const chemistryImage = {
+      ...commonImage,
+      id: "C:\\Materials\\Chemistry\\cell-model.jpg",
+      fileName: "cell-model.jpg",
+      filePath: "C:\\Materials\\Chemistry\\cell-model.jpg",
+      parentPath: "C:\\Materials\\Chemistry",
+      parentFolderName: "Chemistry"
+    };
+    const invoke = createBrowseInvoke({
+      imageFolders: [sampleSqliteFolder("image", "C:\\Materials")],
+      imageAssets: [biologyImage, biologyDiagram, chemistryImage]
+    });
+    const { default: App } = await importSqliteApp(invoke);
+
+    render(<App />);
+
+    expect(await screen.findByRole("button", { name: "画像候補: cell-model.jpg" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "フォルダ: Biology" }));
+
+    expect(screen.getByText("選択中: Biology")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "画像候補: cell.jpg" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "画像候補: organ-cell.png" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "画像候補: cell-model.jpg" })).not.toBeInTheDocument();
+
+    fireEvent.change(screen.getByRole("textbox", { name: "候補検索" }), { target: { value: "cell Biology" } });
+
+    expect(screen.getByRole("button", { name: "画像候補: cell.jpg" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "画像候補: organ-cell.png" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "画像候補: cell-model.jpg" })).not.toBeInTheDocument();
+  });
+
+  it("moves folder selection with previous and next controls", async () => {
+    const biologyImage = {
+      ...sampleImage,
+      id: "C:\\Materials\\Biology\\cell.jpg",
+      fileName: "cell.jpg",
+      filePath: "C:\\Materials\\Biology\\cell.jpg",
+      parentPath: "C:\\Materials\\Biology",
+      parentFolderName: "Biology"
+    };
+    const chemistryImage = {
+      ...commonImage,
+      id: "C:\\Materials\\Chemistry\\cell-model.jpg",
+      fileName: "cell-model.jpg",
+      filePath: "C:\\Materials\\Chemistry\\cell-model.jpg",
+      parentPath: "C:\\Materials\\Chemistry",
+      parentFolderName: "Chemistry"
+    };
+    const diagramImage = {
+      ...sampleImage,
+      id: "C:\\Materials\\Biology\\Diagrams\\organ.png",
+      fileName: "organ-cell.png",
+      filePath: "C:\\Materials\\Biology\\Diagrams\\organ.png",
+      parentPath: "C:\\Materials\\Biology\\Diagrams",
+      parentFolderName: "Diagrams"
+    };
+    const invoke = createBrowseInvoke({
+      imageFolders: [sampleSqliteFolder("image", "C:\\Materials")],
+      imageAssets: [chemistryImage, diagramImage, biologyImage]
+    });
+    const { default: App } = await importSqliteApp(invoke);
+
+    render(<App />);
+    expect(await screen.findByRole("button", { name: "画像候補: cell-model.jpg" })).toBeInTheDocument();
+
+    const previousFolderButton = screen.getByRole("button", { name: "前のフォルダ" });
+    const nextFolderButton = screen.getByRole("button", { name: "次のフォルダ" });
+    expect(previousFolderButton).toBeDisabled();
+
+    fireEvent.click(nextFolderButton);
+    expect(screen.getByText("選択中: Biology")).toBeInTheDocument();
+    expect(previousFolderButton).not.toBeDisabled();
+    expect(screen.getByRole("button", { name: "画像候補: cell.jpg" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "画像候補: cell-model.jpg" })).not.toBeInTheDocument();
+
+    fireEvent.click(nextFolderButton);
+    expect(screen.getByText("選択中: Chemistry")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "画像候補: cell-model.jpg" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "画像候補: cell.jpg" })).not.toBeInTheDocument();
+
+    fireEvent.click(previousFolderButton);
+    expect(screen.getByText("選択中: Biology")).toBeInTheDocument();
+  });
+
+  it("moves image folders with ArrowRight and ArrowLeft while the search input is focused", async () => {
+    const biologyImage = {
+      ...sampleImage,
+      id: "C:\\Materials\\Biology\\cell.jpg",
+      fileName: "cell.jpg",
+      filePath: "C:\\Materials\\Biology\\cell.jpg",
+      parentPath: "C:\\Materials\\Biology",
+      parentFolderName: "Biology"
+    };
+    const chemistryImage = {
+      ...commonImage,
+      id: "C:\\Materials\\Chemistry\\cell-model.jpg",
+      fileName: "cell-model.jpg",
+      filePath: "C:\\Materials\\Chemistry\\cell-model.jpg",
+      parentPath: "C:\\Materials\\Chemistry",
+      parentFolderName: "Chemistry"
+    };
+    const invoke = createBrowseInvoke({
+      imageFolders: [sampleSqliteFolder("image", "C:\\Materials")],
+      imageAssets: [chemistryImage, biologyImage]
+    });
+    const { default: App } = await importSqliteApp(invoke);
+
+    render(<App />);
+    const searchInput = screen.getByRole("textbox", { name: "候補検索" });
+    searchInput.focus();
+    expect(await screen.findByRole("button", { name: "画像候補: cell-model.jpg" })).toBeInTheDocument();
+
+    fireEvent.keyDown(searchInput, { key: "ArrowRight" });
+
+    expect(screen.getByText("選択中: Biology")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "画像候補: cell.jpg" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "画像候補: cell-model.jpg" })).not.toBeInTheDocument();
+
+    fireEvent.keyDown(searchInput, { key: "ArrowLeft" });
+
+    expect(screen.getByText("選択中: すべてのフォルダ")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "画像候補: cell-model.jpg" })).toBeInTheDocument();
+  });
+
+  it("moves document folders with ArrowRight and ArrowLeft", async () => {
+    const biologyDocument = {
+      ...sampleDocument,
+      id: "C:\\Materials\\Biology\\photosynthesis.pdf",
+      fileName: "photosynthesis.pdf",
+      filePath: "C:\\Materials\\Biology\\photosynthesis.pdf",
+      parentPath: "C:\\Materials\\Biology",
+      parentFolderName: "Biology"
+    };
+    const chemistryDocument = {
+      ...commonDocument,
+      id: "C:\\Materials\\Chemistry\\reaction.pdf",
+      fileName: "reaction.pdf",
+      filePath: "C:\\Materials\\Chemistry\\reaction.pdf",
+      parentPath: "C:\\Materials\\Chemistry",
+      parentFolderName: "Chemistry"
+    };
+    const invoke = createBrowseInvoke({
+      documentFolders: [sampleSqliteFolder("document", "C:\\Materials")],
+      documentAssets: [chemistryDocument, biologyDocument]
+    });
+    const { default: App } = await importSqliteApp(invoke);
+
+    render(<App />);
+    fireEvent.change(screen.getByRole("combobox", { name: "検索対象" }), { target: { value: "documents" } });
+
+    const searchPanel = screen.getByRole("region", { name: "候補検索" });
+    expect(await screen.findByRole("button", { name: "文書候補: reaction.pdf" })).toBeInTheDocument();
+
+    fireEvent.keyDown(searchPanel, { key: "ArrowRight" });
+
+    expect(screen.getByText("選択中: Biology")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "文書候補: photosynthesis.pdf" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "文書候補: reaction.pdf" })).not.toBeInTheDocument();
+
+    fireEvent.keyDown(searchPanel, { key: "ArrowLeft" });
+
+    expect(screen.getByText("選択中: すべてのフォルダ")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "文書候補: reaction.pdf" })).toBeInTheDocument();
+  });
+
+  it("switches search targets with Alt+ArrowDown and Alt+ArrowUp without breaking candidates", async () => {
+    const biologyImage = {
+      ...sampleImage,
+      id: "C:\\Materials\\Biology\\cell.jpg",
+      fileName: "cell.jpg",
+      filePath: "C:\\Materials\\Biology\\cell.jpg",
+      parentPath: "C:\\Materials\\Biology",
+      parentFolderName: "Biology"
+    };
+    const biologyDocument = {
+      ...sampleDocument,
+      id: "C:\\Materials\\Biology\\photosynthesis.pdf",
+      fileName: "photosynthesis.pdf",
+      filePath: "C:\\Materials\\Biology\\photosynthesis.pdf",
+      parentPath: "C:\\Materials\\Biology",
+      parentFolderName: "Biology"
+    };
+    const invoke = createBrowseInvoke({
+      imageFolders: [sampleSqliteFolder("image", "C:\\Materials\\Biology")],
+      documentFolders: [sampleSqliteFolder("document", "C:\\Materials\\Biology")],
+      imageAssets: [biologyImage],
+      documentAssets: [biologyDocument]
+    });
+    const { default: App } = await importSqliteApp(invoke);
+
+    render(<App />);
+    const searchPanel = screen.getByRole("region", { name: "候補検索" });
+    expect(await screen.findByRole("button", { name: "画像候補: cell.jpg" })).toBeInTheDocument();
+
+    fireEvent.keyDown(searchPanel, { key: "ArrowDown", altKey: true });
+
+    expect(screen.getByRole("combobox", { name: "検索対象" })).toHaveValue("documents");
+    expect(await screen.findByRole("button", { name: "文書候補: photosynthesis.pdf" })).toBeInTheDocument();
+
+    fireEvent.keyDown(searchPanel, { key: "ArrowDown", altKey: true });
+
+    expect(screen.getByRole("combobox", { name: "検索対象" })).toHaveValue("parts");
+
+    fireEvent.keyDown(searchPanel, { key: "ArrowDown", altKey: true });
+
+    expect(screen.getByRole("combobox", { name: "検索対象" })).toHaveValue("images");
+    expect(await screen.findByRole("button", { name: "画像候補: cell.jpg" })).toBeInTheDocument();
+
+    fireEvent.keyDown(searchPanel, { key: "ArrowUp", altKey: true });
+
+    expect(screen.getByRole("combobox", { name: "検索対象" })).toHaveValue("parts");
+  });
+
+  it("does not use ArrowLeft or ArrowRight for folder switching in parts or textarea editing", async () => {
+    const biologyImage = {
+      ...sampleImage,
+      id: "C:\\Materials\\Biology\\cell.jpg",
+      fileName: "cell.jpg",
+      filePath: "C:\\Materials\\Biology\\cell.jpg",
+      parentPath: "C:\\Materials\\Biology",
+      parentFolderName: "Biology"
+    };
+    const chemistryImage = {
+      ...commonImage,
+      id: "C:\\Materials\\Chemistry\\cell-model.jpg",
+      fileName: "cell-model.jpg",
+      filePath: "C:\\Materials\\Chemistry\\cell-model.jpg",
+      parentPath: "C:\\Materials\\Chemistry",
+      parentFolderName: "Chemistry"
+    };
+    const invoke = createBrowseInvoke({
+      imageFolders: [sampleSqliteFolder("image", "C:\\Materials")],
+      imageAssets: [biologyImage, chemistryImage]
+    });
+    const { default: App } = await importSqliteApp(invoke);
+
+    render(<App />);
+    const searchPanel = screen.getByRole("region", { name: "候補検索" });
+    await screen.findByRole("button", { name: "画像候補: cell-model.jpg" });
+    fireEvent.keyDown(searchPanel, { key: "ArrowRight" });
+    expect(screen.getByText("選択中: Biology")).toBeInTheDocument();
+
+    fireEvent.keyDown(searchPanel, { key: "ArrowDown", altKey: true });
+    fireEvent.keyDown(searchPanel, { key: "ArrowDown", altKey: true });
+    expect(screen.getByRole("combobox", { name: "検索対象" })).toHaveValue("parts");
+
+    fireEvent.keyDown(searchPanel, { key: "ArrowRight" });
+    fireEvent.click(screen.getByRole("button", { name: "新規" }));
+    const partBody = screen.getByRole("textbox", { name: "本文" });
+    partBody.focus();
+    fireEvent.keyDown(partBody, { key: "ArrowRight" });
+
+    fireEvent.keyDown(searchPanel, { key: "ArrowUp", altKey: true });
+    fireEvent.keyDown(searchPanel, { key: "ArrowUp", altKey: true });
+
+    expect(screen.getByRole("combobox", { name: "検索対象" })).toHaveValue("images");
+    expect(screen.getByText("選択中: Biology")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "画像候補: cell-model.jpg" })).not.toBeInTheDocument();
+  });
+
+  it("highlights image result terms split across file name and folder name", async () => {
+    const biologyImage = {
+      ...sampleImage,
+      id: "C:\\Materials\\Biology\\cell.jpg",
+      fileName: "cell.jpg",
+      filePath: "C:\\Materials\\Biology\\cell.jpg",
+      parentPath: "C:\\Materials\\Biology",
+      parentFolderName: "Biology"
+    };
+    const invoke = createBrowseInvoke({
+      imageFolders: [sampleSqliteFolder("image", "C:\\Materials\\Biology")],
+      imageAssets: [biologyImage]
+    });
+    const { default: App } = await importSqliteApp(invoke);
+
+    render(<App />);
+    fireEvent.change(screen.getByRole("textbox", { name: "候補検索" }), { target: { value: "cell Biology" } });
+
+    const result = await screen.findByRole("button", { name: "画像候補: cell.jpg" });
+    const highlightedTerms = Array.from(result.querySelectorAll("mark.queryHighlight")).map(
+      (element) => element.textContent
+    );
+    expect(highlightedTerms).toEqual(["cell", "Biology"]);
+  });
+
+  it("keeps image and document folder selections independent when switching search targets", async () => {
+    const biologyImage = {
+      ...sampleImage,
+      id: "C:\\Materials\\Biology\\cell.jpg",
+      fileName: "cell.jpg",
+      filePath: "C:\\Materials\\Biology\\cell.jpg",
+      parentPath: "C:\\Materials\\Biology",
+      parentFolderName: "Biology"
+    };
+    const chemistryDocument = {
+      ...commonDocument,
+      id: "C:\\Materials\\Chemistry\\reaction.pdf",
+      fileName: "reaction.pdf",
+      filePath: "C:\\Materials\\Chemistry\\reaction.pdf",
+      parentPath: "C:\\Materials\\Chemistry",
+      parentFolderName: "Chemistry"
+    };
+    const invoke = createBrowseInvoke({
+      imageFolders: [sampleSqliteFolder("image", "C:\\Materials\\Biology")],
+      documentFolders: [sampleSqliteFolder("document", "C:\\Materials\\Chemistry")],
+      imageAssets: [biologyImage],
+      documentAssets: [chemistryDocument]
+    });
+    const { default: App } = await importSqliteApp(invoke);
+
+    render(<App />);
+
+    fireEvent.click(await screen.findByRole("button", { name: "フォルダ: Biology" }));
+    fireEvent.change(screen.getByRole("combobox", { name: "検索対象" }), { target: { value: "documents" } });
+
+    expect(await screen.findByRole("button", { name: "文書候補: reaction.pdf" })).toBeInTheDocument();
+    expect(screen.getByText("選択中: すべてのフォルダ")).toBeInTheDocument();
+
+    fireEvent.change(screen.getByRole("combobox", { name: "検索対象" }), { target: { value: "images" } });
+
+    expect(await screen.findByText("選択中: Biology")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "画像候補: cell.jpg" })).toBeInTheDocument();
   });
 
   it("replaces selected material set folder links through SQLite when a material folder is chosen", async () => {

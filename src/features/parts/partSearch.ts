@@ -1,9 +1,8 @@
 import type { Part } from "../../types/part";
+import { getQueryTerms, matchesAllQueryTerms } from "../search/queryTerms";
 
 const NORMAL_RESULT_LIMIT = 3;
 const SEARCH_RESULT_LIMIT = 5;
-
-const normalize = (value: string): string => value.trim().toLocaleLowerCase("ja-JP");
 
 const compareOptionalIsoDesc = (left?: string, right?: string): number => {
   if (left && right) {
@@ -22,14 +21,12 @@ const compareOptionalIsoDesc = (left?: string, right?: string): number => {
 };
 
 export const matchesPartQuery = (part: Part, query: string): boolean => {
-  const normalizedQuery = normalize(query);
-
-  if (!normalizedQuery) {
+  if (getQueryTerms(query).length === 0) {
     return true;
   }
 
   const searchableText = [part.title, part.category, part.body, ...part.tags].join(" ");
-  return normalize(searchableText).includes(normalizedQuery);
+  return matchesAllQueryTerms(searchableText, query);
 };
 
 export const sortPartsForSuggestions = (parts: Part[]): Part[] =>
@@ -59,16 +56,11 @@ const sortPartsForSearch = (parts: Part[]): Part[] =>
   });
 
 export const getPartSearchResults = (parts: Part[], query: string): Part[] => {
-  const normalizedQuery = normalize(query);
-
-  if (!normalizedQuery) {
+  if (getQueryTerms(query).length === 0) {
     return sortPartsForSuggestions(parts).slice(0, NORMAL_RESULT_LIMIT);
   }
 
-  return sortPartsForSearch(parts.filter((part) => matchesPartQuery(part, normalizedQuery))).slice(
-    0,
-    SEARCH_RESULT_LIMIT
-  );
+  return sortPartsForSearch(parts.filter((part) => matchesPartQuery(part, query))).slice(0, SEARCH_RESULT_LIMIT);
 };
 
 export const markPartUsed = (part: Part, now = new Date()): Part => ({

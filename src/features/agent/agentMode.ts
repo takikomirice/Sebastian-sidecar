@@ -1,16 +1,29 @@
 import type { AppMode } from "./agentTypes";
 
-type ModeSwitchShortcutEvent = {
+export type ShortcutDirection = "previous" | "next";
+
+type AppModeSwitchShortcutEvent = {
+  altKey: boolean;
   ctrlKey: boolean;
+  isComposing?: boolean;
   key: string;
+  metaKey: boolean;
 };
 
 const APP_MODE_ORDER: AppMode[] = ["comments", "local", "agent"];
 
-export const getNextAppMode = (mode: AppMode): AppMode => {
+export const getAdjacentAppMode = (mode: AppMode, direction: ShortcutDirection): AppMode => {
   const index = APP_MODE_ORDER.indexOf(mode);
-  return APP_MODE_ORDER[(index + 1) % APP_MODE_ORDER.length] ?? "comments";
+  const normalizedIndex = index >= 0 ? index : 0;
+  const offset = direction === "next" ? 1 : -1;
+  const nextIndex = (normalizedIndex + offset + APP_MODE_ORDER.length) % APP_MODE_ORDER.length;
+
+  return APP_MODE_ORDER[nextIndex] ?? "comments";
 };
 
-export const isModeSwitchShortcut = (event: ModeSwitchShortcutEvent): boolean =>
-  event.ctrlKey && event.key === "Tab";
+export const isAppModeSwitchShortcut = (event: AppModeSwitchShortcutEvent): boolean =>
+  event.altKey &&
+  !event.ctrlKey &&
+  !event.metaKey &&
+  !event.isComposing &&
+  (event.key === "ArrowLeft" || event.key === "ArrowRight");

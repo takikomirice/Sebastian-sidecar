@@ -1,5 +1,6 @@
 import { Copy, FilePlus2, Save, Search, Trash2, X } from "lucide-react";
 import { IconButton } from "../../components/IconButton";
+import { HighlightedText } from "../search/queryHighlight";
 import { DEFAULT_COMMENT_SET_ID, type CommentDraft, type CommentItem, type CommentSet } from "./commentTypes";
 
 type CommentsPanelProps = {
@@ -178,7 +179,9 @@ export const CommentsPanel = ({
             type="button"
           >
             <span className="commentRowMain">
-              <strong>{getCommentPreview(comment)}</strong>
+              <strong>
+                <HighlightedText text={getCommentPreview(comment)} query={query} />
+              </strong>
               {comment.isFavorite ? <span className="commentFavorite">★</span> : null}
             </span>
           </button>

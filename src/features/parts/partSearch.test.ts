@@ -43,6 +43,18 @@ describe("partSearch", () => {
     expect(matchesPartQuery(samplePart(), "地理")).toBe(false);
   });
 
+  it("matches all query terms across title, category, body, and tags", () => {
+    const part = samplePart({
+      title: "細胞の導入",
+      category: "確認問題",
+      tags: ["分裂"],
+      body: "観察結果をもとに考える。"
+    });
+
+    expect(matchesPartQuery(part, "細胞 分裂 観察")).toBe(true);
+    expect(matchesPartQuery(part, "細胞 分裂 地理")).toBe(false);
+  });
+
   it("sorts normal suggestions by last used first and updated time after unused parts", () => {
     const parts = [
       samplePart({ id: "old-used", lastUsedAt: "2026-06-11T00:00:00.000Z" }),

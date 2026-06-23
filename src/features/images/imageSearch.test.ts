@@ -67,4 +67,52 @@ describe("imageSearch", () => {
     expect(getImageSearchResults(images, "geography").map((image) => image.id)).toEqual(["folder"]);
     expect(getImageSearchResults(images, "gif").map((image) => image.id)).toEqual(["extension"]);
   });
+
+  it("matches all query terms across image metadata", () => {
+    const images = [
+      sampleImage({
+        id: "matched",
+        fileName: "細胞-cycle.jpg",
+        parentFolderName: "分裂",
+        parentPath: "C:\\Materials\\分裂"
+      }),
+      sampleImage({
+        id: "missing-term",
+        fileName: "細胞-observation.jpg",
+        parentFolderName: "観察",
+        parentPath: "C:\\Materials\\観察"
+      })
+    ];
+
+    expect(getImageSearchResults(images, "細胞 分裂").map((image) => image.id)).toEqual(["matched"]);
+  });
+
+  it("matches all query terms split across file name and folder name", () => {
+    const images = [
+      sampleImage({
+        id: "matched",
+        fileName: "cell-cycle.jpg",
+        parentFolderName: "Biology",
+        parentPath: "C:\\Materials\\Biology"
+      }),
+      sampleImage({
+        id: "unmatched",
+        fileName: "cell-cycle.jpg",
+        parentFolderName: "Chemistry",
+        parentPath: "C:\\Materials\\Chemistry"
+      })
+    ];
+
+    expect(getImageSearchResults(images, "cell biology").map((image) => image.id)).toEqual(["matched"]);
+  });
+
+  it("keeps extension matching inside multi-word image searches", () => {
+    const images = [
+      sampleImage({ id: "matched", fileName: "細胞分裂.jpg", extension: ".jpg" }),
+      sampleImage({ id: "wrong-extension", fileName: "細胞分裂.png", extension: ".png" })
+    ];
+
+    expect(getImageSearchResults(images, "細胞 jpg").map((image) => image.id)).toEqual(["matched"]);
+    expect(getImageSearchResults(images, "細胞 .jpg").map((image) => image.id)).toEqual(["matched"]);
+  });
 });

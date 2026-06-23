@@ -421,6 +421,87 @@ textarea {
   width: 4.7rem;
 }
 
+.folderBrowse {
+  border-top: 1px solid #dce2e7;
+  display: grid;
+  gap: 4px;
+  margin-top: 4px;
+  padding-top: 4px;
+}
+
+.folderBrowseHeader {
+  align-items: center;
+  color: #5b6a76;
+  display: flex;
+  font-size: 0.66rem;
+  gap: 4px;
+  justify-content: space-between;
+  min-width: 0;
+}
+
+.folderBrowseHeader > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.folderBrowseControls {
+  align-items: center;
+  display: grid;
+  gap: 4px;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+}
+
+.folderStepButton {
+  height: 26px;
+  min-height: 26px;
+  width: 26px;
+}
+
+.folderChipList {
+  display: flex;
+  gap: 4px;
+  min-width: 0;
+  overflow-x: auto;
+  padding-bottom: 1px;
+}
+
+.folderChip {
+  align-items: center;
+  background: #ffffff;
+  border: 1px solid #c7d0d8;
+  border-radius: 4px;
+  color: #283743;
+  cursor: pointer;
+  display: inline-flex;
+  flex: 0 0 auto;
+  font-size: 0.68rem;
+  gap: 4px;
+  min-height: 24px;
+  max-width: 142px;
+  padding: 2px 6px;
+}
+
+.folderChip.selected {
+  background: #e5f0f5;
+  border-color: #6a91aa;
+  color: #1d435d;
+}
+
+.folderChip span:first-child {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.folderChip span:last-child {
+  color: #657380;
+  flex: 0 0 auto;
+  font-size: 0.62rem;
+}
+
 .resultList {
   border-top: 1px solid #dce2e7;
   display: grid;
@@ -502,6 +583,13 @@ textarea {
   white-space: nowrap;
 }
 
+.queryHighlight {
+  background: #fff2a8;
+  border-radius: 2px;
+  color: inherit;
+  padding: 0 1px;
+}
+
 .emptyText {
   color: #66727d;
   font-size: 0.66rem;
@@ -512,6 +600,21 @@ textarea {
 .listMessage {
   margin: 7px 5px;
   overflow-wrap: anywhere;
+}
+
+.browsePager {
+  align-items: center;
+  color: #66727d;
+  display: flex;
+  font-size: 0.66rem;
+  gap: 6px;
+  justify-content: space-between;
+  padding: 5px;
+}
+
+.browsePager .button {
+  min-height: 24px;
+  padding: 2px 6px;
 }
 
 .resultPreview {

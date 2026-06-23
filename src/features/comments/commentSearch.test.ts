@@ -27,6 +27,18 @@ describe("commentSearch", () => {
     expect(matchesCommentQuery(comment, "not-found")).toBe(false);
   });
 
+  it("matches all query terms across title, body, category, and tags", () => {
+    const comment = sampleComment({
+      title: "細胞の説明",
+      body: "分裂の流れを資料から読み取れています。",
+      category: "理科",
+      tags: ["根拠"]
+    });
+
+    expect(matchesCommentQuery(comment, "細胞 分裂 根拠")).toBe(true);
+    expect(matchesCommentQuery(comment, "細胞 分裂 歴史")).toBe(false);
+  });
+
   it("sorts favorites first, then last-used, then updated time", () => {
     const sorted = sortCommentsForList([
       sampleComment({ id: "old", updatedAt: "2026-06-15T01:00:00.000Z" }),

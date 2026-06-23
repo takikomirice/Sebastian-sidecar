@@ -1,5 +1,7 @@
 import {
   Bot,
+  ChevronLeft,
+  ChevronRight,
   Copy,
   Edit3,
   ExternalLink,
@@ -19,7 +21,7 @@ import { createDefaultClipboardAdapter } from "./adapters/clipboard/clipboardAda
 import { IconButton } from "./components/IconButton";
 import { Section } from "./components/Section";
 import { AgentPanel } from "./features/agent/AgentPanel";
-import { getNextAppMode, isModeSwitchShortcut } from "./features/agent/agentMode";
+import { getAdjacentAppMode, isAppModeSwitchShortcut, type ShortcutDirection } from "./features/agent/agentMode";
 import { composeAgentPrompt, loadAgentProfileInstructions } from "./features/agent/agentPrompt";
 import {
   addAgentMessage,
@@ -55,14 +57,21 @@ import {
   type CommentSet
 } from "./features/comments/commentTypes";
 import { getAdjacentDocumentPath } from "./features/documents/documentInteraction";
-import { getDocumentSearchResults } from "./features/documents/documentSearch";
+import { getDocumentSearchResults, type DocumentSearchResult } from "./features/documents/documentSearch";
 import type { DocxImageAsset, DocumentAsset, DocumentFolder } from "./features/documents/documentTypes";
+import {
+  createAssetBrowseFolders,
+  filterAssetsByBrowseFolder,
+  getPagedBrowseAssets,
+  type AssetBrowseFolder
+} from "./features/files/fileBrowse";
 import { getAdjacentImagePath, getVisibleImageSelectionPath, isImageCopyShortcut } from "./features/images/imageInteraction";
 import { getImageSearchResults } from "./features/images/imageSearch";
 import { ALL_MATERIAL_SETS_ID } from "./features/materialSets/materialSetsRepository";
 import { createPart, emptyPartDraft, tagsFromInput, updatePart } from "./features/parts/partFactory";
 import { getPartSearchResults, markPartUsed } from "./features/parts/partSearch";
 import { sampleParts } from "./features/parts/sampleParts";
+import { HighlightedText } from "./features/search/queryHighlight";
 import { DEFAULT_SEARCH_TARGET, SEARCH_TARGET_OPTIONS, isSearchTarget, type SearchTarget } from "./features/search/searchTargets";
 import { createAppStorage } from "./features/storage/appStorage";
 import type { DocumentText, MaterialSet, SqliteAssetFolder } from "./features/storage/sqliteDatabase";
@@ -79,6 +88,7 @@ const clipboardAdapter = createDefaultClipboardAdapter();
 
 const IMAGE_PREVIEW_DEFAULT_HEIGHT_PX = 236;
 const DOCX_BODY_PREVIEW_CHAR_LIMIT = 4000;
+const BROWSE_PAGE_SIZE = 100;
 
 const formatDate = (isoDate: string): string => new Date(isoDate).toLocaleDateString("ja-JP");
 
@@ -130,6 +140,19 @@ const hasSelectedEditableText = (target: EventTarget | null): boolean => {
 
 const isTextCopyShortcut = (event: KeyboardEvent<HTMLElement>): boolean =>
   (event.ctrlKey || event.metaKey) && event.key.toLocaleLowerCase("ja-JP") === "c";
+
+const isEditableFormTarget = (target: EventTarget | null): boolean => {
+  if (!(target instanceof HTMLElement)) {
+    return false;
+  }
+
+  return (
+    target instanceof HTMLInputElement ||
+    target instanceof HTMLTextAreaElement ||
+    target instanceof HTMLSelectElement ||
+    target.isContentEditable
+  );
+};
 
 const inferAgentMode = (input: string): AgentMode => {
   if (/調べ|出典|一次情報|資料|論文/.test(input)) {
@@ -267,6 +290,9 @@ const getMaterialFolderSummary = (folderPaths: string[]): string => {
   return `${firstFolderName} ほか${paths.length - 1}件`;
 };
 
+const getSelectedBrowseFolderName = (folders: AssetBrowseFolder[], selectedFolderPath: string | null): string =>
+  folders.find((folder) => folder.path === selectedFolderPath)?.name ?? "すべてのフォルダ";
+
 function App() {
   const isAgentAdapterSelectEnabled = isMockAgentEnabled(import.meta.env);
   const [comments, setComments] = useState<CommentItem[]>([]);
@@ -288,6 +314,9 @@ function App() {
   const [selectedDocumentPath, setSelectedDocumentPath] = useState<string | null>(null);
   const [searchTarget, setSearchTarget] = useState<SearchTarget>(DEFAULT_SEARCH_TARGET);
   const [query, setQuery] = useState("");
+  const [selectedImageBrowseFolderPath, setSelectedImageBrowseFolderPath] = useState<string | null>(null);
+  const [selectedDocumentBrowseFolderPath, setSelectedDocumentBrowseFolderPath] = useState<string | null>(null);
+  const [browseResultLimit, setBrowseResultLimit] = useState(BROWSE_PAGE_SIZE);
   const [commentQuery, setCommentQuery] = useState("");
   const [selectedCommentSetId, setSelectedCommentSetId] = useState(DEFAULT_COMMENT_SET_ID);
   const [commentSetDraftId, setCommentSetDraftId] = useState<string | null>(null);
@@ -341,6 +370,7 @@ function App() {
   const isAgentSendingRef = useRef(false);
   const selectedImageResultRef = useRef<HTMLButtonElement | null>(null);
   const selectedDocumentResultRef = useRef<HTMLButtonElement | null>(null);
+  const selectedBrowseFolderButtonRef = useRef<HTMLButtonElement | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const agentInputRef = useRef<HTMLTextAreaElement | null>(null);
   const aiAdapter = useMemo(() => createAiAdapterByKind(agentAdapterKind), [agentAdapterKind]);
@@ -400,9 +430,20 @@ function App() {
       ),
     [documentTexts]
   );
-  const hasVisibleUnindexedDocx = visibleDocuments.some(
+  const imageBrowseFolders = useMemo(() => createAssetBrowseFolders(visibleImages), [visibleImages]);
+  const documentBrowseFolders = useMemo(() => createAssetBrowseFolders(visibleDocuments), [visibleDocuments]);
+  const folderFilteredImages = useMemo(
+    () => filterAssetsByBrowseFolder(visibleImages, selectedImageBrowseFolderPath),
+    [selectedImageBrowseFolderPath, visibleImages]
+  );
+  const folderFilteredDocuments = useMemo(
+    () => filterAssetsByBrowseFolder(visibleDocuments, selectedDocumentBrowseFolderPath),
+    [selectedDocumentBrowseFolderPath, visibleDocuments]
+  );
+  const hasVisibleUnindexedDocx = folderFilteredDocuments.some(
     (document) => isDocxDocument(document) && !readyDocumentTextPaths.has(normalizePathForLookup(document.filePath))
   );
+  const isBrowseQuery = query.trim().length === 0;
 
   const selectedPart = useMemo(
     () => visibleParts.find((part) => part.id === selectedId) ?? null,
@@ -418,10 +459,19 @@ function App() {
     () => sortCommentsForList(visibleComments.filter((comment) => matchesCommentQuery(comment, commentQuery))),
     [commentQuery, visibleComments]
   );
-  const imageSearchResults = useMemo(() => getImageSearchResults(visibleImages, query), [visibleImages, query]);
-  const documentSearchResults = useMemo(
-    () => getDocumentSearchResults(visibleDocuments, query, documentTexts),
-    [documentTexts, visibleDocuments, query]
+  const imageSearchResults = useMemo(
+    () =>
+      isBrowseQuery
+        ? getPagedBrowseAssets(folderFilteredImages, browseResultLimit)
+        : getImageSearchResults(folderFilteredImages, query),
+    [browseResultLimit, folderFilteredImages, isBrowseQuery, query]
+  );
+  const documentSearchResults = useMemo<DocumentSearchResult[]>(
+    () =>
+      isBrowseQuery
+        ? getPagedBrowseAssets(folderFilteredDocuments, browseResultLimit)
+        : getDocumentSearchResults(folderFilteredDocuments, query, documentTexts),
+    [browseResultLimit, documentTexts, folderFilteredDocuments, isBrowseQuery, query]
   );
   const selectedImage = useMemo(
     () => visibleImages.find((image) => image.filePath === selectedImagePath) ?? null,
@@ -456,8 +506,57 @@ function App() {
     [selectedImage]
   );
 
+  const changeSearchTarget = (nextTarget: SearchTarget) => {
+    setSearchTarget(nextTarget);
+    setIsEditing(false);
+    setImageError("");
+    setDocumentError("");
+  };
+
+  const changeSearchTargetByDirection = (direction: ShortcutDirection) => {
+    const currentIndex = SEARCH_TARGET_OPTIONS.findIndex((option) => option.value === searchTarget);
+    const normalizedIndex = currentIndex >= 0 ? currentIndex : 0;
+    const offset = direction === "next" ? 1 : -1;
+    const nextIndex = (normalizedIndex + offset + SEARCH_TARGET_OPTIONS.length) % SEARCH_TARGET_OPTIONS.length;
+    const nextTarget = SEARCH_TARGET_OPTIONS[nextIndex]?.value;
+
+    if (nextTarget && isSearchTarget(nextTarget)) {
+      changeSearchTarget(nextTarget);
+    }
+  };
+
+  const canUseSearchPanelShortcut = (target: EventTarget | null): boolean =>
+    !isEditableFormTarget(target) || target === searchInputRef.current;
+
   const handleSearchPanelKeyDown = (event: KeyboardEvent<HTMLElement>) => {
-    if (event.key !== "ArrowDown" && event.key !== "ArrowUp") {
+    if (event.nativeEvent.isComposing || !canUseSearchPanelShortcut(event.target)) {
+      return;
+    }
+
+    if (event.altKey && !event.ctrlKey && !event.metaKey && (event.key === "ArrowDown" || event.key === "ArrowUp")) {
+      event.preventDefault();
+      changeSearchTargetByDirection(event.key === "ArrowDown" ? "next" : "previous");
+      return;
+    }
+
+    if (!event.altKey && !event.ctrlKey && !event.metaKey && (event.key === "ArrowLeft" || event.key === "ArrowRight")) {
+      if (searchTarget !== "images" && searchTarget !== "documents") {
+        return;
+      }
+
+      const direction = event.key === "ArrowRight" ? "next" : "previous";
+      const canMove = direction === "next" ? canSelectNextBrowseFolder : canSelectPreviousBrowseFolder;
+
+      if (!canMove) {
+        return;
+      }
+
+      event.preventDefault();
+      selectAdjacentBrowseFolder(direction);
+      return;
+    }
+
+    if (event.altKey || event.ctrlKey || event.metaKey || (event.key !== "ArrowDown" && event.key !== "ArrowUp")) {
       return;
     }
 
@@ -527,6 +626,8 @@ function App() {
     await refreshMaterialSetLinks(nextMaterialSetId);
     setSelectedImagePath(null);
     setSelectedDocumentPath(null);
+    setSelectedImageBrowseFolderPath(null);
+    setSelectedDocumentBrowseFolderPath(null);
     setSelectedId(null);
     setStatus(nextMaterialSetId === ALL_MATERIAL_SETS_ID ? "すべての教材セット" : "教材セットを選択しました");
   };
@@ -676,6 +777,35 @@ function App() {
   }, []);
 
   useEffect(() => {
+    setBrowseResultLimit(BROWSE_PAGE_SIZE);
+  }, [
+    query,
+    searchTarget,
+    selectedMaterialSetId,
+    selectedImageBrowseFolderPath,
+    selectedDocumentBrowseFolderPath,
+    selectedMaterialSetFolders
+  ]);
+
+  useEffect(() => {
+    if (
+      selectedImageBrowseFolderPath &&
+      !imageBrowseFolders.some((folder) => folder.path === selectedImageBrowseFolderPath)
+    ) {
+      setSelectedImageBrowseFolderPath(null);
+    }
+  }, [imageBrowseFolders, selectedImageBrowseFolderPath]);
+
+  useEffect(() => {
+    if (
+      selectedDocumentBrowseFolderPath &&
+      !documentBrowseFolders.some((folder) => folder.path === selectedDocumentBrowseFolderPath)
+    ) {
+      setSelectedDocumentBrowseFolderPath(null);
+    }
+  }, [documentBrowseFolders, selectedDocumentBrowseFolderPath]);
+
+  useEffect(() => {
     if (searchTarget !== "images") {
       return;
     }
@@ -820,13 +950,13 @@ function App() {
 
   useEffect(() => {
     const handleWindowKeyDown = (event: globalThis.KeyboardEvent): void => {
-      if (!isModeSwitchShortcut(event)) {
+      if (!isAppModeSwitchShortcut(event)) {
         return;
       }
 
       event.preventDefault();
       event.stopPropagation();
-      setAppMode((current) => getNextAppMode(current));
+      setAppMode((current) => getAdjacentAppMode(current, event.key === "ArrowRight" ? "next" : "previous"));
     };
 
     window.addEventListener("keydown", handleWindowKeyDown, { capture: true });
@@ -1619,13 +1749,6 @@ function App() {
       return;
     }
 
-    if (isModeSwitchShortcut(event)) {
-      // TODO: IME composition state should be considered if Ctrl+Tab handling interferes with Japanese input.
-      event.preventDefault();
-      setAppMode((current) => getNextAppMode(current));
-      return;
-    }
-
     if (appMode === "agent" && isTextCopyShortcut(event) && !hasSelectedEditableText(event.target)) {
       event.preventDefault();
       void copyLatestAgentAnswer();
@@ -1708,6 +1831,58 @@ function App() {
       </button>
     </>
   );
+  const activeBrowseFolders = searchTarget === "documents" ? documentBrowseFolders : imageBrowseFolders;
+  const activeSelectedBrowseFolderPath =
+    searchTarget === "documents" ? selectedDocumentBrowseFolderPath : selectedImageBrowseFolderPath;
+  const activeSelectedBrowseFolderName = getSelectedBrowseFolderName(
+    activeBrowseFolders,
+    activeSelectedBrowseFolderPath
+  );
+  const activeBrowseFolderPaths: Array<string | null> = [null, ...activeBrowseFolders.map((folder) => folder.path)];
+  const activeBrowseFolderIndex = activeBrowseFolderPaths.findIndex(
+    (folderPath) => folderPath === activeSelectedBrowseFolderPath
+  );
+  const normalizedActiveBrowseFolderIndex = activeBrowseFolderIndex >= 0 ? activeBrowseFolderIndex : 0;
+  const canSelectPreviousBrowseFolder = normalizedActiveBrowseFolderIndex > 0;
+  const canSelectNextBrowseFolder = normalizedActiveBrowseFolderIndex < activeBrowseFolderPaths.length - 1;
+  const activeBrowseTotal =
+    searchTarget === "documents"
+      ? folderFilteredDocuments.length
+      : searchTarget === "images"
+        ? folderFilteredImages.length
+        : 0;
+  const activeBrowseDisplayed =
+    searchTarget === "documents"
+      ? documentSearchResults.length
+      : searchTarget === "images"
+        ? imageSearchResults.length
+        : 0;
+  const selectBrowseFolder = (folderPath: string | null) => {
+    if (searchTarget === "documents") {
+      setSelectedDocumentBrowseFolderPath(folderPath);
+      return;
+    }
+
+    if (searchTarget === "images") {
+      setSelectedImageBrowseFolderPath(folderPath);
+    }
+  };
+  const selectAdjacentBrowseFolder = (direction: "previous" | "next") => {
+    const nextIndex =
+      direction === "previous"
+        ? Math.max(0, normalizedActiveBrowseFolderIndex - 1)
+        : Math.min(activeBrowseFolderPaths.length - 1, normalizedActiveBrowseFolderIndex + 1);
+
+    selectBrowseFolder(activeBrowseFolderPaths[nextIndex] ?? null);
+  };
+
+  useEffect(() => {
+    if (searchTarget !== "images" && searchTarget !== "documents") {
+      return;
+    }
+
+    selectedBrowseFolderButtonRef.current?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+  }, [activeSelectedBrowseFolderPath, searchTarget]);
   const materialSetControls = (
     <>
       <div className="materialSetBar">
@@ -1947,11 +2122,8 @@ function App() {
               value={searchTarget}
               onChange={(event) => {
                 if (isSearchTarget(event.target.value)) {
-                  setSearchTarget(event.target.value);
+                  changeSearchTarget(event.target.value);
                 }
-                setIsEditing(false);
-                setImageError("");
-                setDocumentError("");
               }}
             >
               {SEARCH_TARGET_OPTIONS.map((option) => (
@@ -2003,6 +2175,57 @@ function App() {
             )}
           </div>
         </div>
+        {searchTarget !== "parts" ? (
+          <div className="folderBrowse" aria-label="フォルダ一覧">
+            <div className="folderBrowseHeader">
+              <span>選択中: {activeSelectedBrowseFolderName}</span>
+            </div>
+            <div className="folderBrowseControls">
+              <IconButton
+                className="folderStepButton"
+                disabled={!canSelectPreviousBrowseFolder}
+                icon={<ChevronLeft size={14} />}
+                iconOnly
+                label="前のフォルダ"
+                onClick={() => selectAdjacentBrowseFolder("previous")}
+              />
+              <div className="folderChipList">
+                <button
+                  aria-pressed={activeSelectedBrowseFolderPath === null}
+                  className={`folderChip ${activeSelectedBrowseFolderPath === null ? "selected" : ""}`}
+                  onClick={() => selectBrowseFolder(null)}
+                  ref={activeSelectedBrowseFolderPath === null ? selectedBrowseFolderButtonRef : null}
+                  type="button"
+                >
+                  <span>すべてのフォルダ</span>
+                </button>
+                {activeBrowseFolders.map((folder) => (
+                  <button
+                    aria-label={`フォルダ: ${folder.name}`}
+                    aria-pressed={folder.path === activeSelectedBrowseFolderPath}
+                    className={`folderChip ${folder.path === activeSelectedBrowseFolderPath ? "selected" : ""}`}
+                    key={folder.path}
+                    onClick={() => selectBrowseFolder(folder.path)}
+                    ref={folder.path === activeSelectedBrowseFolderPath ? selectedBrowseFolderButtonRef : null}
+                    title={folder.path}
+                    type="button"
+                  >
+                    <span>{folder.name}</span>
+                    <span>{folder.fileCount}</span>
+                  </button>
+                ))}
+              </div>
+              <IconButton
+                className="folderStepButton"
+                disabled={!canSelectNextBrowseFolder}
+                icon={<ChevronRight size={14} />}
+                iconOnly
+                label="次のフォルダ"
+                onClick={() => selectAdjacentBrowseFolder("next")}
+              />
+            </div>
+          </div>
+        ) : null}
         <div className="resultList">
           {searchTarget === "parts"
             ? searchResults.map((part) => (
@@ -2016,11 +2239,15 @@ function App() {
                   <span className="resultMain">
                     <strong>
                       {part.isFavorite ? <span className="resultFavorite" aria-hidden="true">★ </span> : null}
-                      {part.title}
+                      <HighlightedText text={part.title} query={query} />
                     </strong>
-                    <span>{part.category || "未分類"}</span>
+                    <span>
+                      <HighlightedText text={part.category || "未分類"} query={query} />
+                    </span>
                   </span>
-                  <span className="resultTags">{part.tags.join(", ") || "タグなし"}</span>
+                  <span className="resultTags">
+                    <HighlightedText text={part.tags.join(", ") || "タグなし"} query={query} />
+                  </span>
                 </button>
               ))
             : searchTarget === "documents"
@@ -2034,13 +2261,21 @@ function App() {
                     type="button"
                   >
                     <span className="resultMain">
-                      <strong>{document.fileName}</strong>
-                      <span>{document.parentFolderName || "フォルダなし"}</span>
+                      <strong>
+                        <HighlightedText text={document.fileName} query={query} />
+                      </strong>
+                      <span>
+                        <HighlightedText text={document.parentFolderName || "フォルダなし"} query={query} />
+                      </span>
                     </span>
                     <span className="resultTags">
-                      {document.extension} / {formatDate(document.modifiedAt)}
+                      <HighlightedText text={`${document.extension} / ${formatDate(document.modifiedAt)}`} query={query} />
                     </span>
-                    {document.textSnippet ? <span className="resultSnippet">{document.textSnippet}</span> : null}
+                    {document.textSnippet ? (
+                      <span className="resultSnippet">
+                        <HighlightedText text={document.textSnippet} query={query} />
+                      </span>
+                    ) : null}
                   </button>
                 ))
             : imageSearchResults.map((image) => (
@@ -2053,11 +2288,18 @@ function App() {
                   type="button"
                 >
                   <span className="resultMain">
-                    <strong>{image.fileName}</strong>
-                    <span>{image.parentFolderName || "フォルダなし"}</span>
+                    <strong>
+                      <HighlightedText text={image.fileName} query={query} />
+                    </strong>
+                    <span>
+                      <HighlightedText text={image.parentFolderName || "フォルダなし"} query={query} />
+                    </span>
                   </span>
                   <span className="resultTags">
-                    {image.extension} / {new Date(image.modifiedAt).toLocaleDateString("ja-JP")}
+                    <HighlightedText
+                      text={`${image.extension} / ${new Date(image.modifiedAt).toLocaleDateString("ja-JP")}`}
+                      query={query}
+                    />
                   </span>
                 </button>
               ))}
@@ -2103,6 +2345,22 @@ function App() {
               画像候補はありません。検索語を短くするか、教材セットを切り替えるか、再読込してください。
             </p>
           ) : null}
+          {searchTarget !== "parts" && isBrowseQuery && activeBrowseTotal > 0 ? (
+            <div className="browsePager">
+              <span>
+                {activeBrowseTotal}件中{activeBrowseDisplayed}件を表示
+              </span>
+              {activeBrowseDisplayed < activeBrowseTotal ? (
+                <button
+                  className="button"
+                  onClick={() => setBrowseResultLimit((current) => current + BROWSE_PAGE_SIZE)}
+                  type="button"
+                >
+                  さらに表示
+                </button>
+              ) : null}
+            </div>
+          ) : null}
         </div>
       </section>
 
@@ -2129,18 +2387,31 @@ function App() {
                   <>
                     <div className="previewHeader">
                       <div>
-                        <h3>{selectedDocument.fileName}</h3>
+                        <h3>
+                          <HighlightedText text={selectedDocument.fileName} query={query} />
+                        </h3>
                         <div className="metadataLine">
-                          <span>{selectedDocument.parentFolderName || "フォルダなし"}</span>
-                          <span>{selectedDocument.extension}</span>
-                          <span>{formatDate(selectedDocument.modifiedAt)}</span>
+                          <span>
+                            <HighlightedText text={selectedDocument.parentFolderName || "フォルダなし"} query={query} />
+                          </span>
+                          <span>
+                            <HighlightedText text={selectedDocument.extension} query={query} />
+                          </span>
+                          <span>
+                            <HighlightedText text={formatDate(selectedDocument.modifiedAt)} query={query} />
+                          </span>
                         </div>
                       </div>
                     </div>
                     <p className={isDocxDocument(selectedDocument) ? "bodyPreview docxBodyPreview" : "bodyPreview"}>
-                      {isDocxDocument(selectedDocument)
-                        ? getDocxBodyPreview(selectedDocumentText)
-                        : (selectedDocumentSearchResult?.textSnippet ?? getDocumentPreviewMessage(selectedDocument))}
+                      <HighlightedText
+                        text={
+                          isDocxDocument(selectedDocument)
+                            ? getDocxBodyPreview(selectedDocumentText)
+                            : (selectedDocumentSearchResult?.textSnippet ?? getDocumentPreviewMessage(selectedDocument))
+                        }
+                        query={query}
+                      />
                     </p>
                     {isDocxDocument(selectedDocument) ? (
                       <>
@@ -2205,10 +2476,16 @@ function App() {
               <div className="resultPreview">
                 <div className="previewHeader">
                   <div>
-                    <h3>{draft.title || "パーツ未選択"}</h3>
+                    <h3>
+                      <HighlightedText text={draft.title || "パーツ未選択"} query={query} />
+                    </h3>
                     <div className="metadataLine">
-                      <span>{draft.category || "未分類"}</span>
-                      <span>{draft.tags.length ? draft.tags.join(", ") : "タグなし"}</span>
+                      <span>
+                        <HighlightedText text={draft.category || "未分類"} query={query} />
+                      </span>
+                      <span>
+                        <HighlightedText text={draft.tags.length ? draft.tags.join(", ") : "タグなし"} query={query} />
+                      </span>
                     </div>
                   </div>
                   <div className="previewActions">
@@ -2231,7 +2508,7 @@ function App() {
                   </div>
                 </div>
                 <p className="bodyPreview">
-                  {draft.body || "候補からパーツを選択するか、新規作成してください。"}
+                  <HighlightedText text={draft.body || "候補からパーツを選択するか、新規作成してください。"} query={query} />
                 </p>
               </div>
             ) : (

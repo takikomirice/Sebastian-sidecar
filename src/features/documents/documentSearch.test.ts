@@ -138,6 +138,52 @@ describe("documentSearch", () => {
     });
   });
 
+  it("matches all query terms across file name, folder, and docx body text", () => {
+    const document = sampleDocument({
+      id: "C:\\Materials\\Biology\\cell-respiration.docx",
+      fileName: "cell-respiration.docx",
+      filePath: "C:\\Materials\\Biology\\cell-respiration.docx",
+      extension: ".docx"
+    });
+
+    expect(getDocumentSearchResults([document], "cell biology グルコース", [sampleDocumentText()])).toMatchObject([
+      { fileName: "cell-respiration.docx" }
+    ]);
+  });
+
+  it("splits document queries by full-width spaces", () => {
+    const document = sampleDocument({
+      id: "C:\\Materials\\Biology\\cell-respiration.docx",
+      fileName: "cell-respiration.docx",
+      filePath: "C:\\Materials\\Biology\\cell-respiration.docx",
+      extension: ".docx"
+    });
+
+    expect(getDocumentSearchResults([document], "cell　グルコース", [sampleDocumentText()])).toHaveLength(1);
+  });
+
+  it("adds a body snippet around the first body term in a multi-word search", () => {
+    const document = sampleDocument({
+      id: "C:\\Materials\\Biology\\cell-respiration.docx",
+      fileName: "cell-respiration.docx",
+      filePath: "C:\\Materials\\Biology\\cell-respiration.docx",
+      extension: ".docx"
+    });
+
+    expect(getDocumentSearchResults([document], "cell ATP", [sampleDocumentText()])[0]).toMatchObject({
+      textSnippet: "細胞呼吸では、グルコースが分解され、ATPが合成されます。"
+    });
+  });
+
+  it("keeps extension and update-date matching inside multi-word document searches", () => {
+    expect(getDocumentSearchResults([sampleDocument()], "biology pdf 2026-06-12")).toMatchObject([
+      { fileName: "photosynthesis.pdf" }
+    ]);
+    expect(getDocumentSearchResults([sampleDocument()], "biology .pdf 2026/6/12")).toMatchObject([
+      { fileName: "photosynthesis.pdf" }
+    ]);
+  });
+
   it("returns up to twenty matching documents sorted by modifiedAt descending", () => {
     const documents = Array.from({ length: 22 }, (_, index) =>
       sampleDocument({
