@@ -4,6 +4,11 @@ import {
 } from "../ai/agentReasoningEffort";
 import { AGENT_ADAPTER_KIND_STORAGE_KEY, type AgentAdapterKind } from "../ai/aiAdapterFactory";
 import {
+  createLocalStorageAgentThreadsRepository,
+  createSqliteAgentThreadsRepository,
+  type AgentThreadsRepository
+} from "../agent/agentThreadsRepository";
+import {
   createLocalStorageCommentsRepository,
   createSqliteCommentsRepository,
   type CommentsRepository
@@ -33,6 +38,7 @@ import {
 
 export type AppStorage = {
   commentsRepository: CommentsRepository;
+  agentThreadsRepository: AgentThreadsRepository;
   partsRepository: PartsRepository;
   imageRepository: ImageAssetsRepository;
   documentRepository: DocumentRepository;
@@ -82,6 +88,7 @@ export const createAppStorage = (): AppStorage => {
   if (!isSqliteRuntimeAvailable()) {
     return {
       commentsRepository: createLocalStorageCommentsRepository(),
+      agentThreadsRepository: createLocalStorageAgentThreadsRepository(),
       partsRepository: createLocalStoragePartsRepository(),
       imageRepository: createLocalStorageImageAssetsRepository(),
       documentRepository: createLocalStorageDocumentRepository(),
@@ -96,6 +103,7 @@ export const createAppStorage = (): AppStorage => {
 
   return {
     commentsRepository: createSqliteCommentsRepository(database),
+    agentThreadsRepository: createSqliteAgentThreadsRepository(database),
     partsRepository: createSqlitePartsRepository(database),
     imageRepository: createSqliteImageAssetsRepository(database),
     documentRepository: createSqliteDocumentRepository(database),

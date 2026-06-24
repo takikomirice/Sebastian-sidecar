@@ -1,4 +1,4 @@
-import { Copy, FilePlus2, Save, Search, Trash2, X } from "lucide-react";
+import { Copy, FilePlus2, Plus, Save, Search, Trash2, X } from "lucide-react";
 import { IconButton } from "../../components/IconButton";
 import { HighlightedText } from "../search/queryHighlight";
 import { DEFAULT_COMMENT_SET_ID, type CommentDraft, type CommentItem, type CommentSet } from "./commentTypes";
@@ -136,7 +136,7 @@ export const CommentsPanel = ({
           placeholder="コメント本文"
         />
       </label>
-      <IconButton icon={<FilePlus2 size={14} />} label="新規コメント" onClick={onNew} />
+      <IconButton icon={<Plus size={14} />} iconOnly label="新規コメント" onClick={onNew} />
     </div>
 
     <label className="duplicateTargetLabel">

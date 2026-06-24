@@ -19,7 +19,7 @@ export const IconButton = ({
   <button
     aria-label={iconOnly ? (ariaLabel ?? label) : ariaLabel}
     className={["button", variant, iconOnly ? "iconOnlyButton" : "", className ?? ""].filter(Boolean).join(" ")}
-    title={iconOnly ? label : props.title}
+    title={props.title ?? label}
     type="button"
     {...props}
   >

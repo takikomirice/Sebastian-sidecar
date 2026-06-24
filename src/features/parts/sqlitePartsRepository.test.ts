@@ -62,7 +62,10 @@ const createDatabase = (parts: Part[] = []): SebastianSqliteDatabase => ({
   addMaterialSetFolder: vi.fn(async () => undefined),
   replaceMaterialSetFolders: vi.fn(async () => undefined),
   listMaterialSetPartIds: vi.fn(async () => []),
-  addMaterialSetPart: vi.fn(async () => undefined)
+  addMaterialSetPart: vi.fn(async () => undefined),
+  listAgentThreads: vi.fn(async () => []),
+  saveAgentThread: vi.fn(async () => undefined),
+  deleteAgentThread: vi.fn(async () => undefined)
 });
 
 describe("createSqlitePartsRepository", () => {

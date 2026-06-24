@@ -1,5 +1,5 @@
 use arboard::{Clipboard, ImageData};
-use image::ImageReader;
+use image::{DynamicImage, ImageReader, Rgba, RgbaImage};
 use serde::{Deserialize, Serialize};
 #[cfg(target_os = "windows")]
 use std::os::windows::process::CommandExt;
@@ -20,8 +20,8 @@ mod document_text;
 mod sqlite_repository;
 
 use sqlite_repository::{
-    AssetKind, AssetRecord, CommentRecord, CommentSetRecord, DocumentTextRecord, MaterialSetRecord,
-    PartRecord, SqliteRepository,
+    AgentArtifactRecord, AgentThreadRecord, AssetKind, AssetRecord, CommentRecord, CommentSetRecord,
+    DocumentTextRecord, MaterialSetRecord, PartRecord, SqliteRepository,
 };
 
 #[cfg(target_os = "windows")]
@@ -246,6 +246,17 @@ impl AssetInput {
     }
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AgentImageArtifactInput {
+    id: String,
+    chat_id: String,
+    source_file_path: String,
+    parent_artifact_id: Option<String>,
+    prompt: String,
+    created_at: String,
+}
+
 const IMAGE_EXTENSIONS: [&str; 6] = ["jpg", "jpeg", "png", "webp", "gif", "bmp"];
 const DOCUMENT_EXTENSIONS: [&str; 2] = ["pdf", "docx"];
 
@@ -279,6 +290,23 @@ struct AppDiagnostics {
 
 fn sqlite_database_path(app_data_dir: &Path) -> PathBuf {
     app_data_dir.join("sebastian.sqlite")
+}
+
+fn artifacts_images_dir(app_data_dir: &Path) -> PathBuf {
+    app_data_dir.join("artifacts").join("images")
+}
+
+fn ensure_app_managed_directories(app_data_dir: &Path) -> Result<(), String> {
+    for directory in [
+        artifacts_images_dir(app_data_dir),
+        app_data_dir.join("workspace").join("tmp"),
+        app_data_dir.join("logs"),
+    ] {
+        fs::create_dir_all(&directory)
+            .map_err(|error| format!("アプリ管理フォルダを作成できませんでした: {error}"))?;
+    }
+
+    Ok(())
 }
 
 fn path_to_diagnostic_string(path: &Path) -> String {
@@ -772,6 +800,147 @@ fn sqlite_add_material_set_part(
     repository.add_material_set_part(&material_set_id, &part_id)
 }
 
+#[tauri::command]
+fn sqlite_list_agent_threads(
+    repository: State<'_, SqliteRepository>,
+    material_set_id: String,
+) -> Result<Vec<AgentThreadRecord>, String> {
+    repository.list_agent_threads(&material_set_id)
+}
+
+#[tauri::command]
+fn sqlite_save_agent_thread(
+    repository: State<'_, SqliteRepository>,
+    thread: AgentThreadRecord,
+) -> Result<(), String> {
+    repository.save_agent_thread(&thread)
+}
+
+#[tauri::command]
+fn sqlite_delete_agent_thread(
+    repository: State<'_, SqliteRepository>,
+    id: String,
+) -> Result<(), String> {
+    repository.delete_agent_thread(&id)
+}
+
+#[tauri::command]
+fn list_agent_artifacts(
+    repository: State<'_, SqliteRepository>,
+    chat_id: String,
+) -> Result<Vec<AgentArtifactRecord>, String> {
+    repository.list_agent_artifacts(&chat_id)
+}
+
+#[tauri::command]
+fn create_agent_image_artifact(
+    app: AppHandle,
+    repository: State<'_, SqliteRepository>,
+    input: AgentImageArtifactInput,
+) -> Result<AgentArtifactRecord, String> {
+    let app_data_dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|error| format!("アプリデータディレクトリを取得できませんでした: {error}"))?;
+    let output_dir = artifacts_images_dir(&app_data_dir);
+    fs::create_dir_all(&output_dir)
+        .map_err(|error| format!("生成物保存フォルダを作成できませんでした: {error}"))?;
+
+    let source_path = PathBuf::from(&input.source_file_path);
+
+    if !source_path.is_file() {
+        return Err("元画像が見つかりません。".to_string());
+    }
+
+    if !is_image_file(&source_path) {
+        return Err("対応していない画像形式です。".to_string());
+    }
+
+    let output_file_path = output_dir.join(format!(
+        "{}-{}.png",
+        safe_file_stem(&source_path),
+        short_hash(&format!("{}{}{}", input.id, input.prompt, input.created_at))
+    ));
+    create_local_image_artifact_file(&source_path, &output_file_path, &input.prompt)?;
+
+    let artifact = AgentArtifactRecord {
+        id: input.id,
+        chat_id: input.chat_id,
+        source_file_path: Some(input.source_file_path),
+        output_file_path: output_file_path.to_string_lossy().to_string(),
+        parent_artifact_id: input.parent_artifact_id,
+        created_at: input.created_at,
+        prompt: input.prompt,
+        status: "active".to_string(),
+    };
+    repository.save_agent_artifact(&artifact)?;
+
+    Ok(artifact)
+}
+
+#[tauri::command]
+fn discard_agent_artifact(
+    repository: State<'_, SqliteRepository>,
+    artifact_id: String,
+    delete_file: bool,
+) -> Result<(), String> {
+    let output_file_path = repository.discard_agent_artifact(&artifact_id)?;
+
+    if delete_file {
+        if let Some(output_file_path) = output_file_path {
+            let path = PathBuf::from(output_file_path);
+
+            if path.is_file() {
+                fs::remove_file(&path)
+                    .map_err(|error| format!("生成画像ファイルを削除できませんでした: {error}"))?;
+            }
+        }
+    }
+
+    Ok(())
+}
+
+#[tauri::command]
+fn open_agent_artifact_folder(file_path: String) -> Result<(), String> {
+    let path = PathBuf::from(file_path);
+    let folder = if path.is_dir() {
+        path
+    } else {
+        path.parent()
+            .ok_or_else(|| "生成画像フォルダが見つかりません。".to_string())?
+            .to_path_buf()
+    };
+
+    if !folder.is_dir() {
+        return Err("生成画像フォルダが見つかりません。".to_string());
+    }
+
+    open_path_with_default_app(&folder)
+}
+
+#[tauri::command]
+fn scan_agent_artifact_images(app: AppHandle) -> Result<Vec<ImageAsset>, String> {
+    let app_data_dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|error| format!("アプリデータディレクトリを取得できませんでした: {error}"))?;
+    let folder = artifacts_images_dir(&app_data_dir);
+
+    if !folder.is_dir() {
+        return Ok(Vec::new());
+    }
+
+    let mut images = Vec::new();
+    collect_images(&folder, &mut images)?;
+
+    for image in &mut images {
+        image.parent_folder_name = "AGENT生成物".to_string();
+    }
+
+    images.sort_by(|left, right| right.modified_at.cmp(&left.modified_at));
+    Ok(images)
+}
+
 fn copy_image_to_clipboard_blocking(file_path: String) -> Result<(), String> {
     let path = PathBuf::from(&file_path);
 
@@ -828,6 +997,163 @@ fn copy_docx_image_to_clipboard_blocking(
         .set_image(clipboard_image)
         .map_err(|error| format!("画像をクリップボードへコピーできませんでした: {error}"))?;
 
+    Ok(())
+}
+
+fn safe_file_stem(path: &Path) -> String {
+    let stem = path
+        .file_stem()
+        .and_then(|value| value.to_str())
+        .unwrap_or("image");
+    let sanitized = stem
+        .chars()
+        .map(|character| {
+            if character.is_ascii_alphanumeric() || character == '-' || character == '_' {
+                character
+            } else {
+                '_'
+            }
+        })
+        .collect::<String>();
+
+    if sanitized.trim_matches('_').is_empty() {
+        "image".to_string()
+    } else {
+        sanitized
+    }
+}
+
+fn short_hash(value: &str) -> String {
+    let mut hasher = DefaultHasher::new();
+    value.hash(&mut hasher);
+    format!("{:016x}", hasher.finish())
+        .chars()
+        .take(10)
+        .collect()
+}
+
+fn prompt_contains_any(prompt: &str, keywords: &[&str]) -> bool {
+    let normalized_prompt = prompt.to_lowercase();
+    keywords
+        .iter()
+        .any(|keyword| normalized_prompt.contains(&keyword.to_lowercase()))
+}
+
+fn composite_on_white(image: DynamicImage) -> DynamicImage {
+    let source = image.to_rgba8();
+    let (width, height) = source.dimensions();
+    let mut output = RgbaImage::new(width, height);
+
+    for (x, y, pixel) in source.enumerate_pixels() {
+        let alpha = f32::from(pixel[3]) / 255.0;
+        let red = (f32::from(pixel[0]) * alpha + 255.0 * (1.0 - alpha)).round() as u8;
+        let green = (f32::from(pixel[1]) * alpha + 255.0 * (1.0 - alpha)).round() as u8;
+        let blue = (f32::from(pixel[2]) * alpha + 255.0 * (1.0 - alpha)).round() as u8;
+        output.put_pixel(x, y, Rgba([red, green, blue, 255]));
+    }
+
+    DynamicImage::ImageRgba8(output)
+}
+
+fn simple_white_to_transparent(image: DynamicImage) -> DynamicImage {
+    let mut output = image.to_rgba8();
+
+    for pixel in output.pixels_mut() {
+        if pixel[0] > 238 && pixel[1] > 238 && pixel[2] > 238 {
+            pixel[3] = 0;
+        }
+    }
+
+    DynamicImage::ImageRgba8(output)
+}
+
+fn is_near_white(pixel: &Rgba<u8>) -> bool {
+    pixel[3] == 0 || (pixel[0] > 245 && pixel[1] > 245 && pixel[2] > 245)
+}
+
+fn trim_white_margin(image: DynamicImage) -> DynamicImage {
+    let rgba = image.to_rgba8();
+    let (width, height) = rgba.dimensions();
+    let mut min_x = width;
+    let mut min_y = height;
+    let mut max_x = 0;
+    let mut max_y = 0;
+    let mut found_content = false;
+
+    for (x, y, pixel) in rgba.enumerate_pixels() {
+        if !is_near_white(pixel) {
+            found_content = true;
+            min_x = min_x.min(x);
+            min_y = min_y.min(y);
+            max_x = max_x.max(x);
+            max_y = max_y.max(y);
+        }
+    }
+
+    if !found_content {
+        return DynamicImage::ImageRgba8(rgba);
+    }
+
+    image.crop_imm(min_x, min_y, max_x - min_x + 1, max_y - min_y + 1)
+}
+
+fn create_local_image_artifact_file(
+    source_path: &Path,
+    output_path: &Path,
+    prompt: &str,
+) -> Result<(), String> {
+    let mut image = ImageReader::open(source_path)
+        .map_err(|error| format!("元画像を開けませんでした: {error}"))?
+        .decode()
+        .map_err(|error| format!("元画像を読み込めませんでした: {error}"))?;
+
+    let mut applied = false;
+
+    if prompt_contains_any(prompt, &["白黒", "モノクロ", "グレースケール"]) {
+        image = image.grayscale();
+        applied = true;
+    }
+
+    if prompt_contains_any(prompt, &["コントラスト", "色調"]) {
+        image = image.adjust_contrast(25.0);
+        applied = true;
+    }
+
+    if prompt_contains_any(prompt, &["輪郭", "はっきり", "鮮明"]) {
+        image = image.unsharpen(1.2, 8);
+        applied = true;
+    }
+
+    if prompt_contains_any(prompt, &["白背景"]) {
+        image = composite_on_white(image);
+        applied = true;
+    }
+
+    if prompt_contains_any(prompt, &["背景透明", "透明化"]) {
+        image = simple_white_to_transparent(image);
+        applied = true;
+    }
+
+    if prompt_contains_any(prompt, &["余白"]) {
+        image = trim_white_margin(image);
+        applied = true;
+    }
+
+    if prompt_contains_any(prompt, &["形式変換"]) {
+        applied = true;
+    }
+
+    if prompt_contains_any(prompt, &["文字消し", "部分消去"]) {
+        return Err("文字消しや部分消去は、背景が単純な場合だけ手動確認が必要です。Sebastianからは自動実行しません。".to_string());
+    }
+
+    if !applied {
+        return Err("Sebastianで自動実行できるローカル画像処理を判定できませんでした。".to_string());
+    }
+
+    image
+        .save(output_path)
+        .map_err(|error| format!("生成画像を保存できませんでした: {error}"))?;
     Ok(())
 }
 
@@ -1276,6 +1602,7 @@ pub fn run() {
             let app_data_dir = app.path().app_data_dir().map_err(|error| {
                 format!("アプリデータディレクトリを取得できませんでした: {error}")
             })?;
+            ensure_app_managed_directories(&app_data_dir)?;
             let sqlite_repository = SqliteRepository::new(sqlite_database_path(&app_data_dir))?;
             app.manage(sqlite_repository);
 
@@ -1328,7 +1655,15 @@ pub fn run() {
             sqlite_add_material_set_folder,
             sqlite_replace_material_set_folders,
             sqlite_list_material_set_part_ids,
-            sqlite_add_material_set_part
+            sqlite_add_material_set_part,
+            sqlite_list_agent_threads,
+            sqlite_save_agent_thread,
+            sqlite_delete_agent_thread,
+            list_agent_artifacts,
+            create_agent_image_artifact,
+            discard_agent_artifact,
+            open_agent_artifact_folder,
+            scan_agent_artifact_images
         ])
         .run(tauri::generate_context!())
         .expect("error while running Sebastian");
@@ -1549,7 +1884,8 @@ mod tests {
 #[cfg(test)]
 mod sqlite_repository_tests {
     use super::sqlite_repository::{
-        AssetKind, AssetRecord, CommentSetRecord, DocumentTextStatus, PartRecord, SqliteRepository,
+        AgentMessageRecord, AgentThreadRecord, AssetKind, AssetRecord, CommentSetRecord,
+        DocumentTextStatus, PartRecord, SqliteRepository,
     };
     use super::{build_app_diagnostics, sqlite_database_path, AppDiagnosticsInput};
     use rusqlite::Connection;
@@ -1687,6 +2023,24 @@ mod sqlite_repository_tests {
             created_at: "2026-06-15T00:00:00.000Z".to_string(),
             updated_at: "2026-06-15T00:00:00.000Z".to_string(),
             last_used_at: Some("2026-06-15T00:00:00.000Z".to_string()),
+        }
+    }
+
+    fn sample_agent_thread(id: &str, material_set_id: &str) -> AgentThreadRecord {
+        AgentThreadRecord {
+            id: id.to_string(),
+            material_set_id: material_set_id.to_string(),
+            title: "生物の相談".to_string(),
+            messages: vec![AgentMessageRecord {
+                id: format!("{id}-message-1"),
+                role: "user".to_string(),
+                content: "問いを作って".to_string(),
+                created_at: "2026-06-16T00:00:00.000Z".to_string(),
+            }],
+            answer_draft: "問い候補".to_string(),
+            instructions: "".to_string(),
+            created_at: "2026-06-16T00:00:00.000Z".to_string(),
+            updated_at: "2026-06-16T00:01:00.000Z".to_string(),
         }
     }
 
@@ -2427,6 +2781,174 @@ VALUES (
         assert_eq!(comments.len(), 1);
         assert_eq!(comments[0].id, "old-comment");
         assert_eq!(comments[0].comment_set_id, "comment-set-uncategorized");
+
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn sqlite_repository_saves_lists_and_deletes_agent_threads_by_material_set() {
+        let (repository, path) = open_repository("agent-threads");
+
+        repository
+            .save_agent_thread(&sample_agent_thread("thread-bio", "set-bio"))
+            .expect("bio chat should save");
+        repository
+            .save_agent_thread(&sample_agent_thread("thread-chem", "set-chem"))
+            .expect("chem chat should save");
+        repository
+            .save_agent_thread(&AgentThreadRecord {
+                title: "更新した生物チャット".to_string(),
+                answer_draft: "更新回答".to_string(),
+                messages: vec![
+                    AgentMessageRecord {
+                        id: "thread-bio-message-2".to_string(),
+                        role: "user".to_string(),
+                        content: "別の問い".to_string(),
+                        created_at: "2026-06-16T00:02:00.000Z".to_string(),
+                    },
+                    AgentMessageRecord {
+                        id: "thread-bio-message-3".to_string(),
+                        role: "assistant".to_string(),
+                        content: "回答".to_string(),
+                        created_at: "2026-06-16T00:03:00.000Z".to_string(),
+                    },
+                ],
+                updated_at: "2026-06-16T00:03:00.000Z".to_string(),
+                ..sample_agent_thread("thread-bio", "set-bio")
+            })
+            .expect("bio chat should update");
+
+        let bio_threads = repository
+            .list_agent_threads("set-bio")
+            .expect("bio chats should load");
+        let chem_threads = repository
+            .list_agent_threads("set-chem")
+            .expect("chem chats should load");
+
+        assert_eq!(bio_threads.len(), 1);
+        assert_eq!(bio_threads[0].id, "thread-bio");
+        assert_eq!(bio_threads[0].title, "更新した生物チャット");
+        assert_eq!(bio_threads[0].answer_draft, "更新回答");
+        assert_eq!(bio_threads[0].messages.len(), 2);
+        assert_eq!(chem_threads.len(), 1);
+        assert_eq!(chem_threads[0].id, "thread-chem");
+
+        repository
+            .delete_agent_thread("thread-bio")
+            .expect("bio chat should delete");
+
+        assert!(repository
+            .list_agent_threads("set-bio")
+            .expect("bio chats should load after delete")
+            .is_empty());
+        assert_eq!(
+            repository
+                .list_agent_threads("set-chem")
+                .expect("chem chats should remain")
+                .len(),
+            1
+        );
+
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn sqlite_repository_saves_lists_and_discards_agent_artifacts() {
+        let (repository, path) = open_repository("agent-artifacts");
+
+        repository
+            .save_agent_thread(&sample_agent_thread("thread-bio", "set-bio"))
+            .expect("chat should save");
+        repository
+            .save_agent_artifact(&super::sqlite_repository::AgentArtifactRecord {
+                id: "artifact-1".to_string(),
+                chat_id: "thread-bio".to_string(),
+                source_file_path: Some("C:\\Materials\\cell.png".to_string()),
+                output_file_path: "C:\\App\\artifacts\\images\\cell-output.png".to_string(),
+                parent_artifact_id: None,
+                created_at: "2026-06-24T00:00:00.000Z".to_string(),
+                prompt: "輪郭をはっきり".to_string(),
+                status: "active".to_string(),
+            })
+            .expect("artifact should save");
+        repository
+            .save_agent_artifact(&super::sqlite_repository::AgentArtifactRecord {
+                id: "artifact-2".to_string(),
+                chat_id: "thread-bio".to_string(),
+                source_file_path: Some("C:\\App\\artifacts\\images\\cell-output.png".to_string()),
+                output_file_path: "C:\\App\\artifacts\\images\\cell-output-2.png".to_string(),
+                parent_artifact_id: Some("artifact-1".to_string()),
+                created_at: "2026-06-24T00:01:00.000Z".to_string(),
+                prompt: "白黒化".to_string(),
+                status: "active".to_string(),
+            })
+            .expect("child artifact should save");
+
+        let artifacts = repository
+            .list_agent_artifacts("thread-bio")
+            .expect("artifacts should load");
+        assert_eq!(artifacts.len(), 2);
+        assert_eq!(artifacts[1].parent_artifact_id, Some("artifact-1".to_string()));
+
+        let discarded_path = repository
+            .discard_agent_artifact("artifact-1")
+            .expect("artifact should discard");
+        assert_eq!(
+            discarded_path,
+            Some("C:\\App\\artifacts\\images\\cell-output.png".to_string())
+        );
+        let active_artifacts = repository
+            .list_agent_artifacts("thread-bio")
+            .expect("active artifacts should load");
+        assert_eq!(active_artifacts.len(), 1);
+        assert_eq!(active_artifacts[0].id, "artifact-2");
+
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn sqlite_repository_migrates_existing_agent_chats_to_all_material_sets() {
+        let path = test_database_path("old-agent-chats");
+        {
+            let connection = Connection::open(&path).expect("old database should open");
+            connection
+                .execute_batch(
+                    r#"
+CREATE TABLE chats (
+  id TEXT PRIMARY KEY,
+  title TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE messages (
+  id TEXT PRIMARY KEY,
+  chat_id TEXT NOT NULL,
+  role TEXT NOT NULL,
+  content TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+
+INSERT INTO chats(id, title, created_at, updated_at)
+VALUES ('old-chat', '旧チャット', '2026-06-16T00:00:00.000Z', '2026-06-16T00:00:00.000Z');
+
+INSERT INTO messages(id, chat_id, role, content, created_at)
+VALUES ('old-message', 'old-chat', 'user', '旧ログ', '2026-06-16T00:00:00.000Z');
+                    "#,
+                )
+                .expect("old chats schema should be created");
+        }
+
+        let repository =
+            SqliteRepository::new(path.clone()).expect("repository should migrate old chats");
+        let threads = repository
+            .list_agent_threads("__all__")
+            .expect("old chats should load under all material sets");
+
+        assert_eq!(threads.len(), 1);
+        assert_eq!(threads[0].id, "old-chat");
+        assert_eq!(threads[0].material_set_id, "__all__");
+        assert_eq!(threads[0].messages[0].content, "旧ログ");
 
         let _ = fs::remove_file(path);
     }

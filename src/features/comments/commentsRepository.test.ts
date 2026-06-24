@@ -68,6 +68,9 @@ const createDatabase = (comments: CommentItem[] = [], commentSets: CommentSet[] 
   replaceMaterialSetFolders: vi.fn(async () => undefined),
   listMaterialSetPartIds: vi.fn(async () => []),
   addMaterialSetPart: vi.fn(async () => undefined),
+  listAgentThreads: vi.fn(async () => []),
+  saveAgentThread: vi.fn(async () => undefined),
+  deleteAgentThread: vi.fn(async () => undefined),
   listComments: vi.fn(async () => [...comments]),
   listCommentSets: vi.fn(async () => [...commentSets]),
   saveComment: vi.fn(async (comment: CommentItem) => {

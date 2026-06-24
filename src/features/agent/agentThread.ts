@@ -2,6 +2,7 @@ import type { AgentMessage, AgentMessageRole, AgentThread } from "./agentTypes";
 
 type CreateAgentThreadInput = {
   id: string;
+  materialSetId: string;
   now: string;
   title?: string;
 };
@@ -13,8 +14,9 @@ type AddAgentMessageInput = {
   now: string;
 };
 
-export const createAgentThread = ({ id, now, title = "AGENT" }: CreateAgentThreadInput): AgentThread => ({
+export const createAgentThread = ({ id, materialSetId, now, title = "AGENT" }: CreateAgentThreadInput): AgentThread => ({
   id,
+  materialSetId,
   title,
   messages: [],
   answerDraft: "",
@@ -91,7 +93,7 @@ export const deleteAgentThread = (
 } => {
   const currentIndex = threads.findIndex((thread) => thread.id === threadId);
 
-  if (currentIndex < 0 || threads.length <= 1) {
+  if (currentIndex < 0) {
     return {
       threads,
       nextActiveThreadId: threads[0]?.id ?? null

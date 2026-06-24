@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { createTauriSqliteDatabase, type DocumentText } from "./sqliteDatabase";
+import { createTauriSqliteDatabase, type AgentThreadForStorage, type DocumentText } from "./sqliteDatabase";
 import type { CommentItem, CommentSet } from "../comments/commentTypes";
 
 const tauriCoreMock = vi.hoisted(() => ({
@@ -41,6 +41,25 @@ const sampleCommentSet = (overrides: Partial<CommentSet> = {}): CommentSet => ({
   createdAt: "2026-06-15T00:00:00.000Z",
   updatedAt: "2026-06-15T00:00:00.000Z",
   lastUsedAt: null,
+  ...overrides
+});
+
+const sampleAgentThread = (overrides: Partial<AgentThreadForStorage> = {}): AgentThreadForStorage => ({
+  id: "thread-1",
+  materialSetId: "set-bio",
+  title: "生物の相談",
+  messages: [
+    {
+      id: "message-1",
+      role: "user",
+      content: "問いを作って",
+      createdAt: "2026-06-16T00:00:00.000Z"
+    }
+  ],
+  answerDraft: "問い候補",
+  instructions: "",
+  createdAt: "2026-06-16T00:00:00.000Z",
+  updatedAt: "2026-06-16T00:01:00.000Z",
   ...overrides
 });
 
@@ -189,5 +208,31 @@ describe("createTauriSqliteDatabase comments API", () => {
       id: "comment-set-report"
     });
     expect(tauriCoreMock.invoke).not.toHaveBeenCalledWith("sqlite_add_material_set_part", expect.anything());
+  });
+});
+
+describe("createTauriSqliteDatabase AGENT chat API", () => {
+  beforeEach(() => {
+    tauriCoreMock.invoke.mockReset();
+    tauriCoreMock.isTauri.mockReset();
+  });
+
+  it("lists, saves, and physically deletes AGENT chats by material set", async () => {
+    tauriCoreMock.invoke.mockResolvedValueOnce([sampleAgentThread()]).mockResolvedValue(undefined);
+    const database = createTauriSqliteDatabase();
+
+    await expect(database.listAgentThreads("set-bio")).resolves.toEqual([sampleAgentThread()]);
+    await database.saveAgentThread(sampleAgentThread({ id: "thread-2" }));
+    await database.deleteAgentThread("thread-1");
+
+    expect(tauriCoreMock.invoke).toHaveBeenCalledWith("sqlite_list_agent_threads", {
+      materialSetId: "set-bio"
+    });
+    expect(tauriCoreMock.invoke).toHaveBeenCalledWith("sqlite_save_agent_thread", {
+      thread: sampleAgentThread({ id: "thread-2" })
+    });
+    expect(tauriCoreMock.invoke).toHaveBeenCalledWith("sqlite_delete_agent_thread", {
+      id: "thread-1"
+    });
   });
 });

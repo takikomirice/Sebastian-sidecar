@@ -274,7 +274,7 @@ describe("App SQLite asset loading", () => {
     fireEvent.change(screen.getByRole("combobox", { name: "検索対象" }), { target: { value: "documents" } });
     await screen.findByText("本文抽出済み");
 
-    fireEvent.click(screen.getByRole("button", { name: "本文をコピー" }));
+    fireEvent.click(screen.getByRole("button", { name: "コピー" }));
 
     await waitFor(() =>
       expect(navigator.clipboard.writeText).toHaveBeenCalledWith(sampleDocumentText.extractedText)
@@ -306,14 +306,20 @@ describe("App SQLite asset loading", () => {
     expect(highlightedTerms).toContain("グルコース");
     expect(highlightedTerms).toContain("ATP");
 
-    fireEvent.click(screen.getByRole("button", { name: "本文をコピー" }));
+    fireEvent.click(screen.getByRole("button", { name: "コピー" }));
 
     await waitFor(() =>
       expect(navigator.clipboard.writeText).toHaveBeenCalledWith(sampleDocumentText.extractedText)
     );
   });
 
-  it("does not crash or enable body copy for an unindexed docx", async () => {
+  it("does not crash and falls back to path copy for an unindexed docx", async () => {
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: {
+        writeText: vi.fn().mockResolvedValue(undefined)
+      }
+    });
     const invoke = setupDocumentPreviewInvoke([]);
     const { default: App } = await importSqliteApp(invoke);
 
@@ -322,10 +328,18 @@ describe("App SQLite asset loading", () => {
 
     expect(await screen.findByText("本文未索引")).toBeInTheDocument();
     expect(screen.getByText("docx本文はまだ索引されていません。再読込してください。")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "本文をコピー" })).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: "コピー" }));
+
+    await waitFor(() => expect(navigator.clipboard.writeText).toHaveBeenCalledWith(sampleDocxDocument.filePath));
   });
 
-  it("does not crash or enable body copy for a failed docx extraction", async () => {
+  it("does not crash and falls back to path copy for a failed docx extraction", async () => {
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: {
+        writeText: vi.fn().mockResolvedValue(undefined)
+      }
+    });
     const invoke = setupDocumentPreviewInvoke([failedDocumentText]);
     const { default: App } = await importSqliteApp(invoke);
 
@@ -334,7 +348,9 @@ describe("App SQLite asset loading", () => {
 
     expect(await screen.findByText("本文抽出失敗")).toBeInTheDocument();
     expect(screen.getByText("docx zipを読み込めませんでした")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "本文をコピー" })).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: "コピー" }));
+
+    await waitFor(() => expect(navigator.clipboard.writeText).toHaveBeenCalledWith(sampleDocxDocument.filePath));
   });
 
   it("shows docx images and copies a selected docx image through the OS clipboard command", async () => {

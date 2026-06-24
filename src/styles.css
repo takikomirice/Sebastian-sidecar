@@ -1031,15 +1031,39 @@ textarea {
   width: 4.6rem;
 }
 
-.agentDiagnosticsButton {
-  min-height: 28px;
-  padding: 3px 6px;
-}
-
 .agentThreadControl {
   display: grid;
   gap: 4px;
   position: relative;
+}
+
+.agentThreadToolbar {
+  display: grid;
+  gap: 4px;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+}
+
+.agentThreadDropdownButton {
+  align-items: center;
+  background: #ffffff;
+  border: 1px solid #c6d0d8;
+  border-radius: 4px;
+  color: #17212b;
+  cursor: pointer;
+  display: grid;
+  font-size: 0.78rem;
+  grid-template-columns: minmax(0, 1fr) auto;
+  min-height: 30px;
+  min-width: 0;
+  padding: 4px 7px;
+  text-align: left;
+}
+
+.agentThreadDropdownButton span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .agentThreadSelect,
@@ -1059,15 +1083,22 @@ textarea {
   border-radius: 4px;
   box-shadow: 0 6px 16px rgb(27 39 49 / 14%);
   display: grid;
-  min-width: 128px;
+  min-width: 100%;
   padding: 3px;
   position: absolute;
-  right: 0;
+  left: 0;
   top: 34px;
   z-index: 4;
 }
 
-.agentThreadMenu button {
+.agentThreadMenuRow {
+  align-items: center;
+  display: grid;
+  gap: 3px;
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+
+.agentThreadOption {
   background: transparent;
   border: 0;
   border-radius: 3px;
@@ -1075,17 +1106,23 @@ textarea {
   cursor: pointer;
   font-size: 0.72rem;
   min-height: 26px;
+  min-width: 0;
+  overflow: hidden;
   padding: 4px 7px;
   text-align: left;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
-.agentThreadMenu button:hover {
+.agentThreadOption:hover,
+.agentThreadOption[aria-selected="true"] {
   background: #e8f0f3;
 }
 
-.agentThreadMenu button:disabled {
-  color: #89949e;
-  cursor: not-allowed;
+.agentThreadDeleteButton {
+  height: 26px;
+  min-height: 26px;
+  width: 26px;
 }
 
 .appDiagnosticsPanel {
@@ -1190,9 +1227,142 @@ textarea {
   white-space: pre-wrap;
 }
 
+.agentWorkPanel {
+  background: #f6f8f9;
+  border: 1px solid #dce2e7;
+  display: grid;
+  gap: 5px;
+  padding: 6px;
+}
+
+.agentWorkPanel.running {
+  border-color: #8fb1c4;
+}
+
+.agentWorkPanel.done {
+  border-color: #8ab398;
+}
+
+.agentWorkPanel.error,
+.agentWorkPanel.blocked {
+  border-color: #c89085;
+}
+
+.agentWorkSummary {
+  align-items: center;
+  display: grid;
+  gap: 6px;
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+
+.agentWorkSummary span {
+  color: #23313d;
+  font-size: 0.7rem;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.agentWorkToggle {
+  height: 24px;
+  width: 24px;
+}
+
+.agentWorkSteps {
+  display: grid;
+  gap: 3px;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.agentWorkSteps li {
+  align-items: center;
+  color: #61707b;
+  display: grid;
+  font-size: 0.68rem;
+  gap: 5px;
+  grid-template-columns: 1rem minmax(0, 1fr);
+}
+
+.agentWorkSteps li.done {
+  color: #386948;
+}
+
+.agentWorkSteps li.active {
+  color: #315f7b;
+  font-weight: 700;
+}
+
+.agentWorkSteps li.error {
+  color: #a1362b;
+  font-weight: 700;
+}
+
 .agentAnswerTextarea {
   border: 2px solid #17212b;
   min-height: 220px;
+}
+
+.agentArtifactsPanel {
+  display: grid;
+  gap: 8px;
+}
+
+.agentArtifactCard {
+  border: 1px solid #dce2e7;
+  display: grid;
+  gap: 8px;
+  grid-template-columns: 88px minmax(0, 1fr);
+  padding: 6px;
+}
+
+.agentArtifactPreview {
+  align-items: center;
+  background: #f6f8f9;
+  display: flex;
+  height: 72px;
+  justify-content: center;
+  overflow: hidden;
+}
+
+.agentArtifactPreview img {
+  max-height: 100%;
+  max-width: 100%;
+  object-fit: contain;
+}
+
+.agentArtifactDetails {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+
+.agentArtifactDetails strong {
+  align-items: center;
+  color: #23313d;
+  display: flex;
+  font-size: 0.72rem;
+  gap: 4px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.agentArtifactDetails span {
+  color: #657380;
+  display: block;
+  font-size: 0.66rem;
+  overflow-wrap: anywhere;
+}
+
+.agentArtifactActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.agentArtifactActions .button {
+  min-height: 26px;
+  padding: 3px 6px;
 }
 
 @media (max-width: 430px) {
@@ -1201,6 +1371,10 @@ textarea {
   }
 
   .formGrid {
+    grid-template-columns: 1fr;
+  }
+
+  .agentArtifactCard {
     grid-template-columns: 1fr;
   }
 }

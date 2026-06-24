@@ -110,8 +110,44 @@ pub struct CommentSetRecord {
     pub last_used_at: Option<String>,
 }
 
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentMessageRecord {
+    pub id: String,
+    pub role: String,
+    pub content: String,
+    pub created_at: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentThreadRecord {
+    pub id: String,
+    pub material_set_id: String,
+    pub title: String,
+    pub messages: Vec<AgentMessageRecord>,
+    pub answer_draft: String,
+    pub instructions: String,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentArtifactRecord {
+    pub id: String,
+    pub chat_id: String,
+    pub source_file_path: Option<String>,
+    pub output_file_path: String,
+    pub parent_artifact_id: Option<String>,
+    pub created_at: String,
+    pub prompt: String,
+    pub status: String,
+}
+
 const DEFAULT_COMMENT_SET_ID: &str = "comment-set-uncategorized";
 const DEFAULT_COMMENT_SET_NAME: &str = "未分類";
+const DEFAULT_AGENT_MATERIAL_SET_ID: &str = "__all__";
 
 impl AssetKind {
     pub fn as_str(self) -> &'static str {
@@ -319,10 +355,54 @@ CREATE TABLE IF NOT EXISTS material_set_parts (
   FOREIGN KEY(material_set_id) REFERENCES material_sets(id) ON DELETE CASCADE,
   FOREIGN KEY(part_id) REFERENCES parts(id) ON DELETE CASCADE
 );
+
+CREATE TABLE IF NOT EXISTS chats (
+  id TEXT PRIMARY KEY,
+  material_set_id TEXT NOT NULL DEFAULT '__all__',
+  title TEXT NOT NULL,
+  answer_draft TEXT NOT NULL DEFAULT '',
+  instructions TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS messages (
+  id TEXT PRIMARY KEY,
+  chat_id TEXT NOT NULL,
+  role TEXT NOT NULL CHECK (role IN ('user', 'assistant', 'system')),
+  content TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  FOREIGN KEY(chat_id) REFERENCES chats(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_messages_chat_created_at ON messages(chat_id, created_at);
+
+CREATE TABLE IF NOT EXISTS attachments (
+  id TEXT PRIMARY KEY,
+  message_id TEXT NOT NULL,
+  file_path TEXT NOT NULL,
+  file_type TEXT NOT NULL,
+  FOREIGN KEY(message_id) REFERENCES messages(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS artifacts (
+  id TEXT PRIMARY KEY,
+  chat_id TEXT NOT NULL,
+  source_file_path TEXT,
+  output_file_path TEXT NOT NULL,
+  parent_artifact_id TEXT,
+  created_at TEXT NOT NULL,
+  prompt TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'discarded')),
+  FOREIGN KEY(chat_id) REFERENCES chats(id) ON DELETE CASCADE,
+  FOREIGN KEY(parent_artifact_id) REFERENCES artifacts(id) ON DELETE SET NULL
+);
                 "#,
             )
             .map_err(|error| format!("SQLiteスキーマを初期化できませんでした: {error}"))?;
         self.ensure_comment_set_schema(&connection)?;
+        self.ensure_agent_chat_schema(&connection)?;
+        self.ensure_agent_artifact_schema(&connection)?;
         Ok(())
     }
 
@@ -363,6 +443,72 @@ ON CONFLICT(id) DO NOTHING
                 params![DEFAULT_COMMENT_SET_ID, DEFAULT_COMMENT_SET_NAME],
             )
             .map_err(|error| format!("SQLite default comment_setを保存できませんでした: {error}"))?;
+
+        Ok(())
+    }
+
+    fn ensure_agent_artifact_schema(&self, connection: &Connection) -> Result<(), String> {
+        let columns = Self::table_columns(connection, "artifacts")?;
+
+        if !columns.iter().any(|column_name| column_name == "status") {
+            connection
+                .execute(
+                    "ALTER TABLE artifacts ADD COLUMN status TEXT NOT NULL DEFAULT 'active'",
+                    [],
+                )
+                .map_err(|error| format!("SQLite artifactsへstatusを追加できませんでした: {error}"))?;
+        }
+
+        connection
+            .execute(
+                "CREATE INDEX IF NOT EXISTS idx_artifacts_chat_created_at ON artifacts(chat_id, created_at)",
+                [],
+            )
+            .map_err(|error| format!("SQLite artifactsのchat indexを作成できませんでした: {error}"))?;
+
+        Ok(())
+    }
+
+    fn table_columns(connection: &Connection, table_name: &str) -> Result<Vec<String>, String> {
+        connection
+            .prepare(&format!("PRAGMA table_info({table_name})"))
+            .map_err(|error| format!("SQLite {table_name}スキーマを確認できませんでした: {error}"))?
+            .query_map([], |row| row.get::<_, String>(1))
+            .map_err(|error| format!("SQLite {table_name}スキーマを読み込めませんでした: {error}"))?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|error| format!("SQLite {table_name}スキーマ行を変換できませんでした: {error}"))
+    }
+
+    fn ensure_agent_chat_schema(&self, connection: &Connection) -> Result<(), String> {
+        let columns = Self::table_columns(connection, "chats")?;
+
+        if !columns.iter().any(|column_name| column_name == "material_set_id") {
+            connection
+                .execute(
+                    "ALTER TABLE chats ADD COLUMN material_set_id TEXT NOT NULL DEFAULT '__all__'",
+                    [],
+                )
+                .map_err(|error| format!("SQLite chatsへmaterial_set_idを追加できませんでした: {error}"))?;
+        }
+
+        if !columns.iter().any(|column_name| column_name == "answer_draft") {
+            connection
+                .execute("ALTER TABLE chats ADD COLUMN answer_draft TEXT NOT NULL DEFAULT ''", [])
+                .map_err(|error| format!("SQLite chatsへanswer_draftを追加できませんでした: {error}"))?;
+        }
+
+        if !columns.iter().any(|column_name| column_name == "instructions") {
+            connection
+                .execute("ALTER TABLE chats ADD COLUMN instructions TEXT NOT NULL DEFAULT ''", [])
+                .map_err(|error| format!("SQLite chatsへinstructionsを追加できませんでした: {error}"))?;
+        }
+
+        connection
+            .execute(
+                "CREATE INDEX IF NOT EXISTS idx_chats_material_set_updated_at ON chats(material_set_id, updated_at)",
+                [],
+            )
+            .map_err(|error| format!("SQLite chatsのmaterial_set_id indexを作成できませんでした: {error}"))?;
 
         Ok(())
     }
@@ -1294,6 +1440,262 @@ ORDER BY part_id ASC
 
         rows.collect::<Result<Vec<_>, _>>()
             .map_err(|error| format!("SQLite material_set_parts行を変換できませんでした: {error}"))
+    }
+
+    fn list_messages_for_chat(
+        connection: &Connection,
+        chat_id: &str,
+    ) -> Result<Vec<AgentMessageRecord>, String> {
+        let mut statement = connection
+            .prepare(
+                r#"
+SELECT id, role, content, created_at
+FROM messages
+WHERE chat_id = ?1
+ORDER BY created_at ASC, id ASC
+                "#,
+            )
+            .map_err(|error| format!("SQLite messagesクエリを準備できませんでした: {error}"))?;
+        let rows = statement
+            .query_map(params![chat_id], |row| {
+                Ok(AgentMessageRecord {
+                    id: row.get(0)?,
+                    role: row.get(1)?,
+                    content: row.get(2)?,
+                    created_at: row.get(3)?,
+                })
+            })
+            .map_err(|error| format!("SQLite messagesを読み込めませんでした: {error}"))?;
+
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(|error| format!("SQLite messages行を変換できませんでした: {error}"))
+    }
+
+    pub fn list_agent_threads(
+        &self,
+        material_set_id: &str,
+    ) -> Result<Vec<AgentThreadRecord>, String> {
+        let connection = self.connection()?;
+        let mut statement = connection
+            .prepare(
+                r#"
+SELECT id, material_set_id, title, answer_draft, instructions, created_at, updated_at
+FROM chats
+WHERE material_set_id = ?1
+ORDER BY updated_at DESC, title ASC
+                "#,
+            )
+            .map_err(|error| format!("SQLite chatsクエリを準備できませんでした: {error}"))?;
+        let rows = statement
+            .query_map(params![material_set_id], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
+                    row.get::<_, String>(4)?,
+                    row.get::<_, String>(5)?,
+                    row.get::<_, String>(6)?,
+                ))
+            })
+            .map_err(|error| format!("SQLite chatsを読み込めませんでした: {error}"))?;
+
+        let chat_rows = rows
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|error| format!("SQLite chats行を変換できませんでした: {error}"))?;
+        let mut threads = Vec::with_capacity(chat_rows.len());
+
+        for (id, material_set_id, title, answer_draft, instructions, created_at, updated_at) in
+            chat_rows
+        {
+            threads.push(AgentThreadRecord {
+                messages: Self::list_messages_for_chat(&connection, &id)?,
+                id,
+                material_set_id,
+                title,
+                answer_draft,
+                instructions,
+                created_at,
+                updated_at,
+            });
+        }
+
+        Ok(threads)
+    }
+
+    pub fn save_agent_thread(&self, thread: &AgentThreadRecord) -> Result<(), String> {
+        let mut connection = self.connection()?;
+        let transaction = connection
+            .transaction()
+            .map_err(|error| format!("SQLite chat保存を開始できませんでした: {error}"))?;
+
+        transaction
+            .execute(
+                r#"
+INSERT INTO chats(
+  id,
+  material_set_id,
+  title,
+  answer_draft,
+  instructions,
+  created_at,
+  updated_at
+)
+VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+ON CONFLICT(id) DO UPDATE SET
+  material_set_id = excluded.material_set_id,
+  title = excluded.title,
+  answer_draft = excluded.answer_draft,
+  instructions = excluded.instructions,
+  created_at = excluded.created_at,
+  updated_at = excluded.updated_at
+                "#,
+                params![
+                    thread.id,
+                    if thread.material_set_id.trim().is_empty() {
+                        DEFAULT_AGENT_MATERIAL_SET_ID
+                    } else {
+                        thread.material_set_id.as_str()
+                    },
+                    thread.title,
+                    thread.answer_draft,
+                    thread.instructions,
+                    thread.created_at,
+                    thread.updated_at,
+                ],
+            )
+            .map_err(|error| format!("SQLite chatを保存できませんでした: {error}"))?;
+        transaction
+            .execute("DELETE FROM messages WHERE chat_id = ?1", params![thread.id])
+            .map_err(|error| format!("SQLite chat messagesを置き換えできませんでした: {error}"))?;
+
+        {
+            let mut statement = transaction
+                .prepare(
+                    r#"
+INSERT INTO messages(id, chat_id, role, content, created_at)
+VALUES (?1, ?2, ?3, ?4, ?5)
+                    "#,
+                )
+                .map_err(|error| format!("SQLite messages保存クエリを準備できませんでした: {error}"))?;
+
+            for message in &thread.messages {
+                statement
+                    .execute(params![
+                        message.id,
+                        thread.id,
+                        message.role,
+                        message.content,
+                        message.created_at,
+                    ])
+                    .map_err(|error| format!("SQLite messageを保存できませんでした: {error}"))?;
+            }
+        }
+
+        transaction
+            .commit()
+            .map_err(|error| format!("SQLite chat保存を確定できませんでした: {error}"))?;
+        Ok(())
+    }
+
+    pub fn delete_agent_thread(&self, id: &str) -> Result<(), String> {
+        let connection = self.connection()?;
+        connection
+            .execute("DELETE FROM chats WHERE id = ?1", params![id])
+            .map_err(|error| format!("SQLite chatを削除できませんでした: {error}"))?;
+        Ok(())
+    }
+
+    pub fn save_agent_artifact(&self, artifact: &AgentArtifactRecord) -> Result<(), String> {
+        let connection = self.connection()?;
+        connection
+            .execute(
+                r#"
+INSERT INTO artifacts(
+  id,
+  chat_id,
+  source_file_path,
+  output_file_path,
+  parent_artifact_id,
+  created_at,
+  prompt,
+  status
+)
+VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+ON CONFLICT(id) DO UPDATE SET
+  chat_id = excluded.chat_id,
+  source_file_path = excluded.source_file_path,
+  output_file_path = excluded.output_file_path,
+  parent_artifact_id = excluded.parent_artifact_id,
+  created_at = excluded.created_at,
+  prompt = excluded.prompt,
+  status = excluded.status
+                "#,
+                params![
+                    artifact.id,
+                    artifact.chat_id,
+                    artifact.source_file_path.as_deref(),
+                    artifact.output_file_path,
+                    artifact.parent_artifact_id.as_deref(),
+                    artifact.created_at,
+                    artifact.prompt,
+                    artifact.status,
+                ],
+            )
+            .map_err(|error| format!("SQLite artifactを保存できませんでした: {error}"))?;
+        Ok(())
+    }
+
+    pub fn list_agent_artifacts(&self, chat_id: &str) -> Result<Vec<AgentArtifactRecord>, String> {
+        let connection = self.connection()?;
+        let mut statement = connection
+            .prepare(
+                r#"
+SELECT id, chat_id, source_file_path, output_file_path, parent_artifact_id, created_at, prompt, status
+FROM artifacts
+WHERE chat_id = ?1 AND status = 'active'
+ORDER BY created_at ASC, id ASC
+                "#,
+            )
+            .map_err(|error| format!("SQLite artifactsクエリを準備できませんでした: {error}"))?;
+        let rows = statement
+            .query_map(params![chat_id], |row| {
+                Ok(AgentArtifactRecord {
+                    id: row.get(0)?,
+                    chat_id: row.get(1)?,
+                    source_file_path: row.get(2)?,
+                    output_file_path: row.get(3)?,
+                    parent_artifact_id: row.get(4)?,
+                    created_at: row.get(5)?,
+                    prompt: row.get(6)?,
+                    status: row.get(7)?,
+                })
+            })
+            .map_err(|error| format!("SQLite artifactsを読み込めませんでした: {error}"))?;
+
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(|error| format!("SQLite artifacts行を変換できませんでした: {error}"))
+    }
+
+    pub fn discard_agent_artifact(&self, artifact_id: &str) -> Result<Option<String>, String> {
+        let connection = self.connection()?;
+        let output_file_path = connection
+            .query_row(
+                "SELECT output_file_path FROM artifacts WHERE id = ?1",
+                params![artifact_id],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()
+            .map_err(|error| format!("SQLite artifactを確認できませんでした: {error}"))?;
+
+        connection
+            .execute(
+                "UPDATE artifacts SET status = 'discarded' WHERE id = ?1",
+                params![artifact_id],
+            )
+            .map_err(|error| format!("SQLite artifactを破棄できませんでした: {error}"))?;
+
+        Ok(output_file_path)
     }
 
 }

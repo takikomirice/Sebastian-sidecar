@@ -7,6 +7,7 @@ import {
 } from "../comments/commentTypes";
 import type { ImageAsset } from "../../types/image";
 import type { Part } from "../../types/part";
+import type { AgentMessage, AgentMessageRole, AgentThread } from "../agent/agentTypes";
 
 export type AssetKind = "image" | "document";
 export type DocumentTextStatus = "ready" | "failed" | "unsupported";
@@ -44,6 +45,8 @@ export type DocumentText = {
   status: DocumentTextStatus;
   errorMessage: string | null;
 };
+
+export type AgentThreadForStorage = AgentThread;
 
 type SqliteAssetRecord = Omit<AssetForStorage, "modifiedAt" | "size"> & {
   modifiedAt: string | number | null;
@@ -90,6 +93,9 @@ export type SebastianSqliteDatabase = {
   replaceMaterialSetFolders: (materialSetId: string, folderIds: string[]) => Promise<void>;
   listMaterialSetPartIds: (materialSetId: string) => Promise<string[]>;
   addMaterialSetPart: (materialSetId: string, partId: string) => Promise<void>;
+  listAgentThreads: (materialSetId: string) => Promise<AgentThreadForStorage[]>;
+  saveAgentThread: (thread: AgentThreadForStorage) => Promise<void>;
+  deleteAgentThread: (id: string) => Promise<void>;
 };
 
 export const isSqliteRuntimeAvailable = (): boolean => isTauri();
@@ -120,6 +126,9 @@ const isDocumentTextStatus = (value: unknown): value is DocumentTextStatus =>
 
 const isStringArray = (value: unknown): value is string[] =>
   Array.isArray(value) && value.every((item) => typeof item === "string");
+
+const isAgentMessageRole = (value: unknown): value is AgentMessageRole =>
+  value === "user" || value === "assistant" || value === "system";
 
 const fromSqliteAssetRecord = (value: unknown): AssetForStorage | null => {
   if (!isRecord(value)) {
@@ -311,6 +320,100 @@ const fromSqliteCommentSetRecords = (values: unknown): CommentSet[] => {
   return commentSets;
 };
 
+const fromSqliteAgentMessageRecord = (value: unknown): AgentMessage | null => {
+  if (!isRecord(value)) {
+    return null;
+  }
+
+  const { id, role, content, createdAt } = value;
+
+  if (
+    typeof id !== "string" ||
+    !isAgentMessageRole(role) ||
+    typeof content !== "string" ||
+    typeof createdAt !== "string"
+  ) {
+    return null;
+  }
+
+  return {
+    id,
+    role,
+    content,
+    createdAt
+  };
+};
+
+const fromSqliteAgentThreadRecord = (value: unknown): AgentThreadForStorage | null => {
+  if (!isRecord(value)) {
+    return null;
+  }
+
+  const { id, materialSetId, title, messages, answerDraft, instructions, createdAt, updatedAt } = value;
+
+  if (
+    typeof id !== "string" ||
+    typeof materialSetId !== "string" ||
+    typeof title !== "string" ||
+    !Array.isArray(messages) ||
+    typeof answerDraft !== "string" ||
+    typeof instructions !== "string" ||
+    typeof createdAt !== "string" ||
+    typeof updatedAt !== "string"
+  ) {
+    return null;
+  }
+
+  const parsedMessages: AgentMessage[] = [];
+
+  for (const message of messages) {
+    const parsedMessage = fromSqliteAgentMessageRecord(message);
+
+    if (!parsedMessage) {
+      return null;
+    }
+
+    parsedMessages.push(parsedMessage);
+  }
+
+  return {
+    id,
+    materialSetId,
+    title,
+    messages: parsedMessages,
+    answerDraft,
+    instructions,
+    createdAt,
+    updatedAt
+  };
+};
+
+const fromSqliteAgentThreadRecords = (values: unknown): AgentThreadForStorage[] => {
+  if (values === null || values === undefined) {
+    return [];
+  }
+
+  if (!Array.isArray(values)) {
+    console.warn("SQLite AGENT chat data is not an array. Falling back to an empty list.");
+    return [];
+  }
+
+  const threads: AgentThreadForStorage[] = [];
+
+  for (const value of values) {
+    const thread = fromSqliteAgentThreadRecord(value);
+
+    if (!thread) {
+      console.warn("SQLite AGENT chat data is not valid. Skipping this chat.", value);
+      continue;
+    }
+
+    threads.push(thread);
+  }
+
+  return threads;
+};
+
 export const createTauriSqliteDatabase = (
   now: () => string = () => new Date().toISOString()
 ): SebastianSqliteDatabase => ({
@@ -443,5 +546,14 @@ export const createTauriSqliteDatabase = (
   },
   async addMaterialSetPart(materialSetId, partId) {
     await invoke("sqlite_add_material_set_part", { materialSetId, partId });
+  },
+  async listAgentThreads(materialSetId) {
+    return fromSqliteAgentThreadRecords(await invoke<unknown>("sqlite_list_agent_threads", { materialSetId }));
+  },
+  async saveAgentThread(thread) {
+    await invoke("sqlite_save_agent_thread", { thread });
+  },
+  async deleteAgentThread(id) {
+    await invoke("sqlite_delete_agent_thread", { id });
   }
 });

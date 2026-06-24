@@ -36,4 +36,32 @@ describe("composeAgentPrompt", () => {
     expect(prompt.indexOf(SEBASTIAN_AGENT_INSTRUCTIONS)).toBeLessThan(prompt.indexOf("教材セット指示"));
     expect(prompt.indexOf("教材セット指示")).toBeLessThan(prompt.indexOf("問いを作って"));
   });
+
+  it("includes only recent same-chat conversation history before the current input", () => {
+    const prompt = composeAgentPrompt({
+      profileInstructions: "",
+      materialSetInstructions: "",
+      conversationMessages: [
+        {
+          id: "old-1",
+          role: "user",
+          content: "古い問い",
+          createdAt: "2026-06-24T00:00:00.000Z"
+        },
+        ...Array.from({ length: 10 }, (_, index) => ({
+          id: `recent-${index}`,
+          role: index % 2 === 0 ? ("user" as const) : ("assistant" as const),
+          content: `直近${index}`,
+          createdAt: `2026-06-24T00:${String(index + 1).padStart(2, "0")}:00.000Z`
+        }))
+      ],
+      userInput: "さっきの説明を短くして"
+    });
+
+    expect(prompt).toContain("## 同じチャット内の会話履歴");
+    expect(prompt).not.toContain("古い問い");
+    expect(prompt).toContain("User: 直近0");
+    expect(prompt).toContain("Assistant: 直近9");
+    expect(prompt.indexOf("同じチャット内の会話履歴")).toBeLessThan(prompt.indexOf("さっきの説明を短くして"));
+  });
 });

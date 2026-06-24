@@ -24,6 +24,23 @@ import { createDefaultClipboardAdapter } from "./adapters/clipboard/clipboardAda
 import { IconButton } from "./components/IconButton";
 import { Section } from "./components/Section";
 import { AgentPanel } from "./features/agent/AgentPanel";
+import {
+  createAgentAttachmentInput,
+  isImageAttachmentDraft,
+  type AgentAttachmentDraft,
+  type AgentAttachmentKind
+} from "./features/agent/agentAttachment";
+import {
+  MANUAL_IMAGE_EDIT_WARNING,
+  OUT_OF_PLAN_PROCESSING_WARNING,
+  requestsLocalImageProcessing,
+  requiresManualImageEditWarning,
+  requiresOutOfPlanProcessingWarning
+} from "./features/agent/agentBillingGuard";
+import {
+  createAgentArtifactsRepository,
+  type AgentArtifact
+} from "./features/agent/agentArtifactsRepository";
 import { getAdjacentAppMode, isAppModeSwitchShortcut, type ShortcutDirection } from "./features/agent/agentMode";
 import { composeAgentPrompt, loadAgentProfileInstructions } from "./features/agent/agentPrompt";
 import {
@@ -34,7 +51,7 @@ import {
   renameAgentThread,
   updateAgentThreadAnswer
 } from "./features/agent/agentThread";
-import type { AgentMode, AgentThread, AppMode } from "./features/agent/agentTypes";
+import type { AgentMode, AgentThread, AgentWorkState, AppMode } from "./features/agent/agentTypes";
 import { runCodexAgentDiagnostics } from "./features/ai/codexAgentDiagnostics";
 import {
   getInitialAgentReasoningEffort,
@@ -89,6 +106,8 @@ import type { Part, PartDraft } from "./types/part";
 
 const appStorage = createAppStorage();
 const commentsRepository = appStorage.commentsRepository;
+const agentThreadsRepository = appStorage.agentThreadsRepository;
+const agentArtifactsRepository = createAgentArtifactsRepository();
 const repository = appStorage.partsRepository;
 const imageRepository = appStorage.imageRepository;
 const documentRepository = appStorage.documentRepository;
@@ -97,6 +116,14 @@ const clipboardAdapter = createDefaultClipboardAdapter();
 
 const IMAGE_PREVIEW_DEFAULT_HEIGHT_PX = 236;
 const DOCX_BODY_PREVIEW_CHAR_LIMIT = 4000;
+const AGENT_ARTIFACT_FOLDER_NAME = "AGENT生成物";
+const AGENT_ARTIFACT_FOLDER_DISPLAY_NAME = "AGENT生成物（全教材セット共通）";
+
+const INITIAL_AGENT_WORK_STATE: AgentWorkState = {
+  summary: "待機中",
+  status: "idle",
+  steps: []
+};
 
 type AppDiagnostics = {
   appVersion: string;
@@ -109,6 +136,78 @@ type AppDiagnostics = {
   appMetaError: string | null;
 };
 const BROWSE_PAGE_SIZE = 100;
+
+const getImageParentFolderDisplayName = (image: ImageAsset): string => {
+  if (image.parentFolderName === AGENT_ARTIFACT_FOLDER_NAME) {
+    return AGENT_ARTIFACT_FOLDER_DISPLAY_NAME;
+  }
+
+  return image.parentFolderName || "フォルダなし";
+};
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null;
+
+const toAssetModifiedAtIso = (value: unknown): string => {
+  if (typeof value === "number" && Number.isFinite(value)) {
+    return new Date(value).toISOString();
+  }
+
+  if (typeof value === "string" && value.trim()) {
+    return value;
+  }
+
+  return new Date(0).toISOString();
+};
+
+const fromUnknownImageAsset = (value: unknown): ImageAsset | null => {
+  if (!isRecord(value)) {
+    return null;
+  }
+
+  const { id, fileName, filePath, parentPath, parentFolderName, extension, modifiedAt, size, kind } = value;
+
+  if (
+    kind !== "image" ||
+    typeof id !== "string" ||
+    typeof fileName !== "string" ||
+    typeof filePath !== "string" ||
+    typeof parentPath !== "string" ||
+    typeof parentFolderName !== "string" ||
+    typeof extension !== "string"
+  ) {
+    return null;
+  }
+
+  return {
+    id,
+    fileName,
+    filePath,
+    parentPath,
+    parentFolderName,
+    extension,
+    modifiedAt: toAssetModifiedAtIso(modifiedAt),
+    size: typeof size === "number" && Number.isFinite(size) ? size : undefined,
+    kind: "image"
+  };
+};
+
+const isAppDiagnostics = (value: unknown): value is AppDiagnostics => {
+  if (!isRecord(value)) {
+    return false;
+  }
+
+  return (
+    typeof value.appVersion === "string" &&
+    typeof value.productName === "string" &&
+    typeof value.identifier === "string" &&
+    typeof value.appDataDir === "string" &&
+    typeof value.sqliteDatabasePath === "string" &&
+    typeof value.sqliteDatabaseExists === "boolean" &&
+    typeof value.appMetaReadable === "boolean" &&
+    (value.appMetaError === null || typeof value.appMetaError === "string")
+  );
+};
 
 const formatDate = (isoDate: string): string => new Date(isoDate).toLocaleDateString("ja-JP");
 
@@ -135,6 +234,19 @@ const draftFromComment = (comment: CommentItem): CommentDraft => ({
 const createMessageId = (): string => `agent-message-${Date.now()}-${Math.random().toString(36).slice(2)}`;
 
 const createAgentThreadId = (): string => `agent-thread-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+
+const createAgentArtifactId = (): string => `agent-artifact-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+
+const getDefaultAgentThreadId = (materialSetId: string): string =>
+  materialSetId === ALL_MATERIAL_SETS_ID ? "agent-thread-default" : `agent-thread-default-${materialSetId}`;
+
+const createDefaultAgentThread = (materialSetId: string, now: string): AgentThread =>
+  createAgentThread({
+    id: getDefaultAgentThreadId(materialSetId),
+    materialSetId,
+    title: "最初のチャット",
+    now
+  });
 
 const createCommentId = (): string => `comment-${Date.now()}-${Math.random().toString(36).slice(2)}`;
 
@@ -310,8 +422,20 @@ const getMaterialFolderSummary = (folderPaths: string[]): string => {
   return `${firstFolderName} ほか${paths.length - 1}件`;
 };
 
+const getFileNameFromPath = (filePath: string): string => filePath.split(/[\\/]/).filter(Boolean).pop() ?? filePath;
+
 const getSelectedBrowseFolderName = (folders: AssetBrowseFolder[], selectedFolderPath: string | null): string =>
   folders.find((folder) => folder.path === selectedFolderPath)?.name ?? "すべてのフォルダ";
+
+const mergeImagesWithAgentArtifacts = (sourceImages: ImageAsset[], artifactImages: ImageAsset[]): ImageAsset[] => {
+  const imagesByPath = new Map<string, ImageAsset>();
+
+  for (const image of [...sourceImages, ...artifactImages]) {
+    imagesByPath.set(normalizePathForLookup(image.filePath), image);
+  }
+
+  return Array.from(imagesByPath.values());
+};
 
 function App() {
   const isAgentAdapterSelectEnabled = isMockAgentEnabled(import.meta.env);
@@ -320,6 +444,7 @@ function App() {
   const [parts, setParts] = useState<Part[]>([]);
   const [imageFolders, setImageFolders] = useState<ImageFolder[]>([]);
   const [images, setImages] = useState<ImageAsset[]>([]);
+  const [agentArtifactImages, setAgentArtifactImages] = useState<ImageAsset[]>([]);
   const [documentFolders, setDocumentFolders] = useState<DocumentFolder[]>([]);
   const [documents, setDocuments] = useState<DocumentAsset[]>([]);
   const [documentTexts, setDocumentTexts] = useState<DocumentText[]>([]);
@@ -365,7 +490,7 @@ function App() {
   const [isPreviewCollapsed, setIsPreviewCollapsed] = useState(false);
   const [appMode, setAppMode] = useState<AppMode>("local");
   const [agentThreads, setAgentThreads] = useState<AgentThread[]>(() => [
-    createAgentThread({ id: "agent-thread-default", title: "最初のチャット", now: new Date().toISOString() })
+    createDefaultAgentThread(ALL_MATERIAL_SETS_ID, new Date().toISOString())
   ]);
   const [activeAgentThreadId, setActiveAgentThreadId] = useState("agent-thread-default");
   const [editingAgentThreadId, setEditingAgentThreadId] = useState<string | null>(null);
@@ -376,6 +501,10 @@ function App() {
     [activeAgentThreadId, agentThreads]
   );
   const [agentInput, setAgentInput] = useState("");
+  const [pendingAgentAttachment, setPendingAgentAttachment] = useState<AgentAttachmentDraft | null>(null);
+  const [agentArtifacts, setAgentArtifacts] = useState<AgentArtifact[]>([]);
+  const [agentWorkState, setAgentWorkState] = useState<AgentWorkState>(INITIAL_AGENT_WORK_STATE);
+  const [isAgentWorkPanelExpanded, setIsAgentWorkPanelExpanded] = useState(false);
   const [isAgentSending, setIsAgentSending] = useState(false);
   const [agentAdapterKind, setAgentAdapterKind] = useState<AgentAdapterKind>(() =>
     getInitialAgentAdapterKind(import.meta.env)
@@ -419,9 +548,12 @@ function App() {
   const visibleImages = useMemo(
     () =>
       isAllMaterialSetsSelected
-        ? images
-        : filterImagesByMaterialSetFolders(images, selectedMaterialSetFolders),
-    [images, isAllMaterialSetsSelected, selectedMaterialSetFolders]
+        ? mergeImagesWithAgentArtifacts(images, agentArtifactImages)
+        : mergeImagesWithAgentArtifacts(
+            filterImagesByMaterialSetFolders(images, selectedMaterialSetFolders),
+            agentArtifactImages
+          ),
+    [agentArtifactImages, images, isAllMaterialSetsSelected, selectedMaterialSetFolders]
   );
   const visibleDocuments = useMemo(
     () =>
@@ -430,9 +562,9 @@ function App() {
         : filterDocumentsByMaterialSetFolders(documents, selectedMaterialSetFolders),
     [documents, isAllMaterialSetsSelected, selectedMaterialSetFolders]
   );
-  const visibleImageFolderCount = isAllMaterialSetsSelected
-    ? imageFolders.length
-    : selectedMaterialSetFolders.filter((folder) => folder.kind === "image").length;
+  const visibleImageFolderCount =
+    (isAllMaterialSetsSelected ? imageFolders.length : selectedMaterialSetFolders.filter((folder) => folder.kind === "image").length) +
+    (agentArtifactImages.length > 0 ? 1 : 0);
   const visibleDocumentFolderCount = isAllMaterialSetsSelected
     ? documentFolders.length
     : selectedMaterialSetFolders.filter((folder) => folder.kind === "document").length;
@@ -521,11 +653,6 @@ function App() {
     () => documentSearchResults.find((document) => document.filePath === selectedDocumentPath) ?? null,
     [documentSearchResults, selectedDocumentPath]
   );
-  const canCopySelectedDocumentText =
-    selectedDocument !== null &&
-    isDocxDocument(selectedDocument) &&
-    selectedDocumentText?.status === "ready" &&
-    selectedDocumentText.extractedText.trim().length > 0;
   const selectedImagePreviewUrl = useMemo(
     () => (selectedImage ? imageRepository.imagePathToPreviewUrl(selectedImage.filePath) : ""),
     [selectedImage]
@@ -647,6 +774,55 @@ function App() {
     }
   };
 
+  const loadAgentArtifactImagesSafely = async (): Promise<ImageAsset[]> => {
+    try {
+      const scannedImages = await agentArtifactsRepository.scanArtifactImages();
+      return scannedImages.map(fromUnknownImageAsset).filter((image): image is ImageAsset => image !== null);
+    } catch (error) {
+      console.warn("Failed to scan AGENT artifact images.", error);
+      return [];
+    }
+  };
+
+  const saveAgentThreadSafely = async (thread: AgentThread): Promise<void> => {
+    try {
+      await agentThreadsRepository.save(thread);
+    } catch (error) {
+      console.warn("Failed to save AGENT chat.", error);
+      setAgentStatus("チャット保存に失敗しました");
+    }
+  };
+
+  const loadAgentThreadsForMaterialSet = async (materialSetId: string): Promise<void> => {
+    try {
+      await appStorage.ensureInitialized();
+      const storedThreads = await agentThreadsRepository.list(materialSetId);
+      const nextThreads =
+        storedThreads.length > 0 ? storedThreads : [createDefaultAgentThread(materialSetId, new Date().toISOString())];
+
+      if (storedThreads.length === 0) {
+        await saveAgentThreadSafely(nextThreads[0]);
+      }
+
+      setAgentThreads(nextThreads);
+      setActiveAgentThreadId(nextThreads[0].id);
+      setEditingAgentThreadId(null);
+      setAgentThreadTitleDraft("");
+      setIsAgentThreadMenuOpen(false);
+      setAgentInput("");
+      setPendingAgentAttachment(null);
+      setAgentArtifacts([]);
+      setAgentWorkState(INITIAL_AGENT_WORK_STATE);
+      setAgentError("");
+    } catch (error) {
+      console.error("Failed to load AGENT chats.", error);
+      const fallbackThread = createDefaultAgentThread(materialSetId, new Date().toISOString());
+      setAgentThreads([fallbackThread]);
+      setActiveAgentThreadId(fallbackThread.id);
+      setAgentStatus("チャットの読み込みに失敗しました");
+    }
+  };
+
   const selectMaterialSet = async (materialSetId: string) => {
     const nextMaterialSetId =
       materialSetId === ALL_MATERIAL_SETS_ID || materialSets.some((materialSet) => materialSet.id === materialSetId)
@@ -656,6 +832,7 @@ function App() {
     setSelectedMaterialSetId(nextMaterialSetId);
     await materialSetsRepository.saveLastSelectedId(nextMaterialSetId);
     await refreshMaterialSetLinks(nextMaterialSetId);
+    await loadAgentThreadsForMaterialSet(nextMaterialSetId);
     setSelectedImagePath(null);
     setSelectedDocumentPath(null);
     setSelectedImageBrowseFolderPath(null);
@@ -679,6 +856,7 @@ function App() {
         setMaterialSets(storedMaterialSets);
         setSelectedMaterialSetId(nextSelectedId);
         await refreshMaterialSetLinks(nextSelectedId);
+        await loadAgentThreadsForMaterialSet(nextSelectedId);
       } catch (error) {
         console.error("Failed to load material sets.", error);
         setStatus("教材セットの読み込みに失敗しました");
@@ -761,16 +939,21 @@ function App() {
     const loadImages = async () => {
       try {
         await appStorage.ensureInitialized();
-        const folders = await imageRepository.listFolders();
+        const [folders, artifactImages] = await Promise.all([
+          imageRepository.listFolders(),
+          loadAgentArtifactImagesSafely()
+        ]);
         setImageFolders(folders);
+        setAgentArtifactImages(artifactImages);
 
         if (folders.length === 0) {
+          setSelectedImagePath(artifactImages[0]?.filePath ?? null);
           return;
         }
 
         const storedImages = await imageRepository.listImages();
         setImages(storedImages);
-        setSelectedImagePath(storedImages[0]?.filePath ?? null);
+        setSelectedImagePath(storedImages[0]?.filePath ?? artifactImages[0]?.filePath ?? null);
       } catch (error) {
         console.error("Failed to load image folders.", error);
         setImageError("教材フォルダの読み込みに失敗しました。");
@@ -981,6 +1164,36 @@ function App() {
   }, [appMode]);
 
   useEffect(() => {
+    let isCancelled = false;
+
+    if (!activeAgentThread) {
+      setAgentArtifacts([]);
+      return () => {
+        isCancelled = true;
+      };
+    }
+
+    agentArtifactsRepository
+      .listByChat(activeAgentThread.id)
+      .then((artifacts) => {
+        if (!isCancelled) {
+          setAgentArtifacts(artifacts);
+        }
+      })
+      .catch((error) => {
+        console.warn("Failed to load AGENT artifacts.", error);
+
+        if (!isCancelled) {
+          setAgentArtifacts([]);
+        }
+      });
+
+    return () => {
+      isCancelled = true;
+    };
+  }, [activeAgentThread?.id]);
+
+  useEffect(() => {
     const handleWindowKeyDown = (event: globalThis.KeyboardEvent): void => {
       if (!isAppModeSwitchShortcut(event)) {
         return;
@@ -1054,6 +1267,70 @@ function App() {
     setStatus("文書を選択中");
   };
 
+  const sendFileReferenceToAgent = (
+    kind: AgentAttachmentKind,
+    fileName: string,
+    filePath: string,
+    parentArtifactId: string | null = null,
+    rootSourceFilePath = filePath
+  ): void => {
+    const attachment: AgentAttachmentDraft = {
+      kind,
+      fileName,
+      filePath,
+      rootSourceFilePath,
+      parentArtifactId
+    };
+    setPendingAgentAttachment(attachment);
+    setAgentInput(createAgentAttachmentInput(attachment));
+    setAppMode("agent");
+    setAgentError("");
+    setAgentStatus("ファイル参照をAGENT入力に追加しました");
+    setAgentWorkState(INITIAL_AGENT_WORK_STATE);
+  };
+
+  const sendImageToAgent = (image: ImageAsset): void => {
+    sendFileReferenceToAgent("image", image.fileName, image.filePath);
+  };
+
+  const sendDocumentToAgent = (document: DocumentAsset): void => {
+    sendFileReferenceToAgent("document", document.fileName, document.filePath);
+  };
+
+  const setAgentWorkProgress = (
+    summary: string,
+    status: AgentWorkState["status"],
+    activeStepId: string | null,
+    completedStepIds: string[]
+  ): void => {
+    const stepLabels = [
+      ["received", "添付ファイルを受け取りました"],
+      ["copied", "作業フォルダにコピーしました"],
+      ["started", "ローカル画像処理を開始しました"],
+      ["processing", "画像処理を実行中です"],
+      ["saved", "生成画像を保存しました"],
+      ["preview", "プレビューを作成しました"],
+      ["done", status === "error" ? "エラーが発生しました" : "完了しました"]
+    ] as const;
+
+    setAgentWorkState({
+      summary,
+      status,
+      steps: stepLabels.map(([id, label]) => ({
+        id,
+        label,
+        status:
+          status === "error" && id === "done"
+            ? "error"
+            : completedStepIds.includes(id)
+              ? "done"
+              : activeStepId === id
+                ? "active"
+                : "pending"
+      }))
+    });
+  };
+
   const openMaterialSetEditor = (materialSet: MaterialSet) => {
     setMaterialSetDraft({
       name: materialSet.name,
@@ -1075,6 +1352,7 @@ function App() {
       setSelectedMaterialSetId(materialSet.id);
       await materialSetsRepository.saveLastSelectedId(materialSet.id);
       await refreshMaterialSetLinks(materialSet.id);
+      await loadAgentThreadsForMaterialSet(materialSet.id);
       openMaterialSetEditor(materialSet);
       setStatus("教材セットを作成しました");
     } catch (error) {
@@ -1113,6 +1391,7 @@ function App() {
       setSelectedMaterialSetId(ALL_MATERIAL_SETS_ID);
       await materialSetsRepository.saveLastSelectedId(ALL_MATERIAL_SETS_ID);
       await refreshMaterialSetLinks(ALL_MATERIAL_SETS_ID);
+      await loadAgentThreadsForMaterialSet(ALL_MATERIAL_SETS_ID);
       setIsMaterialSetEditorOpen(false);
       setStatus("教材セットを削除しました");
     } catch (error) {
@@ -1521,8 +1800,8 @@ function App() {
     }
   };
 
-  const copySelectedImage = async () => {
-    if (!selectedImage || isCopyingImageRef.current) {
+  const copyImage = async (image: ImageAsset) => {
+    if (isCopyingImageRef.current) {
       return;
     }
 
@@ -1531,7 +1810,7 @@ function App() {
     setStatus("画像をコピー中");
 
     try {
-      await imageRepository.copyImageToClipboard(selectedImage.filePath);
+      await imageRepository.copyImageToClipboard(image.filePath);
       setStatus("画像をコピーしました");
     } catch (error) {
       console.error("Failed to copy image.", error);
@@ -1542,19 +1821,31 @@ function App() {
     }
   };
 
-  const copySelectedDocumentText = async () => {
-    if (!selectedDocument || !canCopySelectedDocumentText || !selectedDocumentText) {
+  const copySelectedImage = async () => {
+    if (!selectedImage) {
       return;
     }
 
+    await copyImage(selectedImage);
+  };
+
+  const copyDocumentReference = async (document: DocumentAsset) => {
+    const matchingText = documentTexts.find(
+      (documentText) => normalizePathForLookup(documentText.filePath) === normalizePathForLookup(document.filePath)
+    );
+    const textToCopy =
+      isDocxDocument(document) && matchingText?.status === "ready" && matchingText.extractedText.trim().length > 0
+        ? matchingText.extractedText
+        : document.filePath;
+
     try {
-      await clipboardAdapter.writeText(selectedDocumentText.extractedText);
-      setStatus("docx本文をコピーしました");
+      await clipboardAdapter.writeText(textToCopy);
+      setStatus(isDocxDocument(document) && matchingText?.status === "ready" ? "docx本文をコピーしました" : "文書パスをコピーしました");
       setDocumentError("");
     } catch (error) {
-      console.error("Failed to copy docx body text.", error);
-      setDocumentError("本文コピーに失敗しました");
-      setStatus("本文コピーに失敗しました");
+      console.error("Failed to copy document reference.", error);
+      setDocumentError("コピーに失敗しました");
+      setStatus("コピーに失敗しました");
     }
   };
 
@@ -1601,6 +1892,16 @@ function App() {
     }
   };
 
+  const refreshAgentArtifacts = async (chatId: string): Promise<AgentArtifact[]> => {
+    const [nextArtifacts, nextArtifactImages] = await Promise.all([
+      agentArtifactsRepository.listByChat(chatId),
+      loadAgentArtifactImagesSafely()
+    ]);
+    setAgentArtifacts(nextArtifacts);
+    setAgentArtifactImages(nextArtifactImages);
+    return nextArtifacts;
+  };
+
   const sendAgentPrompt = async () => {
     const userInput = agentInput.trim();
 
@@ -1617,14 +1918,131 @@ function App() {
       now: userMessageAt
     });
     setAgentThreads((current) => current.map((thread) => (thread.id === nextThread.id ? nextThread : thread)));
+    void saveAgentThreadSafely(nextThread);
     setAgentError("");
     setAgentStatus("考え中");
     setIsAgentSending(true);
+    setIsAgentWorkPanelExpanded(true);
 
     try {
+      if (requiresManualImageEditWarning(userInput)) {
+        setAgentWorkState({
+          summary: "処理を停止しました",
+          status: "blocked",
+          steps: [
+            { id: "received", label: "添付ファイルを受け取りました", status: pendingAgentAttachment ? "done" : "pending" },
+            { id: "blocked", label: "手動確認が必要な画像編集を検出しました", status: "error" }
+          ]
+        });
+        const warningThread = addAgentMessage(nextThread, {
+          id: createMessageId(),
+          role: "assistant",
+          content: MANUAL_IMAGE_EDIT_WARNING,
+          now: new Date().toISOString()
+        });
+        const threadWithWarning = updateAgentThreadAnswer(warningThread, {
+          answerDraft: MANUAL_IMAGE_EDIT_WARNING,
+          now: new Date().toISOString()
+        });
+        setAgentThreads((current) =>
+          current.map((thread) => (thread.id === threadWithWarning.id ? threadWithWarning : thread))
+        );
+        await saveAgentThreadSafely(threadWithWarning);
+        setAgentStatus("手動確認が必要な処理を停止しました");
+        setAgentInput("");
+        setPendingAgentAttachment(null);
+        return;
+      }
+
+      if (requiresOutOfPlanProcessingWarning(userInput)) {
+        setAgentWorkState({
+          summary: "処理を停止しました",
+          status: "blocked",
+          steps: [
+            { id: "received", label: "添付ファイルを受け取りました", status: pendingAgentAttachment ? "done" : "pending" },
+            { id: "blocked", label: "月額課金外の可能性がある処理を検出しました", status: "error" }
+          ]
+        });
+        const warningThread = addAgentMessage(nextThread, {
+          id: createMessageId(),
+          role: "assistant",
+          content: OUT_OF_PLAN_PROCESSING_WARNING,
+          now: new Date().toISOString()
+        });
+        const threadWithWarning = updateAgentThreadAnswer(warningThread, {
+          answerDraft: OUT_OF_PLAN_PROCESSING_WARNING,
+          now: new Date().toISOString()
+        });
+        setAgentThreads((current) =>
+          current.map((thread) => (thread.id === threadWithWarning.id ? threadWithWarning : thread))
+        );
+        await saveAgentThreadSafely(threadWithWarning);
+        setAgentStatus("月額課金外の可能性がある処理を停止しました");
+        setAgentInput("");
+        setPendingAgentAttachment(null);
+        return;
+      }
+
+      if (isImageAttachmentDraft(pendingAgentAttachment) && requestsLocalImageProcessing(userInput)) {
+        setAgentWorkProgress("作業中: 添付画像を確認しています", "running", "received", []);
+        setAgentWorkProgress("作業中: 作業フォルダを準備しています", "running", "copied", ["received"]);
+        setAgentWorkProgress("作業中: 画像を処理しています", "running", "processing", ["received", "copied", "started"]);
+        const artifact = await agentArtifactsRepository.createImageArtifact({
+          id: createAgentArtifactId(),
+          chatId: nextThread.id,
+          sourceFilePath: pendingAgentAttachment.filePath,
+          parentArtifactId: pendingAgentAttachment.parentArtifactId,
+          prompt: userInput,
+          createdAt: new Date().toISOString()
+        });
+        setAgentWorkProgress("作業中: プレビューを作成しています", "running", "preview", [
+          "received",
+          "copied",
+          "started",
+          "processing",
+          "saved"
+        ]);
+        await refreshAgentArtifacts(nextThread.id);
+        const response = [
+          "生成画像を保存しました。",
+          `ファイル: ${artifact.outputFilePath}`,
+          pendingAgentAttachment.parentArtifactId
+            ? "この画像をさらに修正した生成物として記録しました。"
+            : "元画像から生成した画像として記録しました。"
+        ].join("\n");
+        const threadWithResponse = addAgentMessage(nextThread, {
+          id: createMessageId(),
+          role: "assistant",
+          content: response,
+          now: new Date().toISOString()
+        });
+        const threadWithAnswer = updateAgentThreadAnswer(threadWithResponse, {
+          answerDraft: response,
+          now: new Date().toISOString()
+        });
+        setAgentThreads((current) =>
+          current.map((thread) => (thread.id === threadWithAnswer.id ? threadWithAnswer : thread))
+        );
+        await saveAgentThreadSafely(threadWithAnswer);
+        setAgentWorkProgress("✓ 完了 生成画像を保存しました", "done", null, [
+          "received",
+          "copied",
+          "started",
+          "processing",
+          "saved",
+          "preview",
+          "done"
+        ]);
+        setAgentStatus("生成画像を保存しました");
+        setAgentInput("");
+        setPendingAgentAttachment(null);
+        return;
+      }
+
       const prompt = composeAgentPrompt({
         profileInstructions: loadAgentProfileInstructions(),
         materialSetInstructions: selectedMaterialSet?.agentInstructions ?? "",
+        conversationMessages: activeAgentThread.messages,
         userInput
       });
       const response = await aiAdapter.createAgentResponse({
@@ -1646,11 +2064,13 @@ function App() {
       setAgentThreads((current) =>
         current.map((thread) => (thread.id === threadWithAnswer.id ? threadWithAnswer : thread))
       );
+      await saveAgentThreadSafely(threadWithAnswer);
       setAgentStatus("応答しました");
     } catch (error) {
       console.error("Failed to create AGENT response.", error);
       setAgentError(getUserFacingErrorMessage(error, "AGENT応答に失敗しました"));
       setAgentStatus("");
+      setAgentWorkProgress("エラーが発生しました", "error", null, ["received"]);
     } finally {
       isAgentSendingRef.current = false;
       setIsAgentSending(false);
@@ -1697,7 +2117,12 @@ function App() {
     setAppDiagnosticsError("");
 
     try {
-      const diagnostics = await invoke<AppDiagnostics>("get_app_diagnostics");
+      const diagnostics = await invoke<unknown>("get_app_diagnostics");
+
+      if (!isAppDiagnostics(diagnostics)) {
+        throw new Error("App diagnostics response is not valid.");
+      }
+
       setAppDiagnostics(diagnostics);
     } catch (error) {
       console.error("Failed to get app diagnostics.", error);
@@ -1725,21 +2150,27 @@ function App() {
 
     const nextThread = updater(activeAgentThread);
     setAgentThreads((current) => current.map((thread) => (thread.id === nextThread.id ? nextThread : thread)));
+    void saveAgentThreadSafely(nextThread);
   };
 
   const createNewAgentThread = () => {
     const now = new Date().toISOString();
     const thread = createAgentThread({
       id: createAgentThreadId(),
+      materialSetId: selectedMaterialSetId,
       title: "新しいチャット",
       now
     });
     setAgentThreads((current) => [...current, thread]);
+    void saveAgentThreadSafely(thread);
     setActiveAgentThreadId(thread.id);
     setEditingAgentThreadId(thread.id);
     setAgentThreadTitleDraft(thread.title);
     setIsAgentThreadMenuOpen(false);
     setAgentInput("");
+    setPendingAgentAttachment(null);
+    setAgentArtifacts([]);
+    setAgentWorkState(INITIAL_AGENT_WORK_STATE);
     setAgentStatus("チャット名を入力");
     setAgentError("");
   };
@@ -1749,16 +2180,23 @@ function App() {
       return;
     }
 
-    setAgentThreads((current) =>
-      current.map((thread) =>
+    setAgentThreads((current) => {
+      const nextThreads = current.map((thread) =>
         thread.id === editingAgentThreadId
           ? renameAgentThread(thread, {
               title: agentThreadTitleDraft,
               now: new Date().toISOString()
             })
           : thread
-      )
-    );
+      );
+      const renamedThread = nextThreads.find((thread) => thread.id === editingAgentThreadId);
+
+      if (renamedThread) {
+        void saveAgentThreadSafely(renamedThread);
+      }
+
+      return nextThreads;
+    });
     setEditingAgentThreadId(null);
     setAgentThreadTitleDraft("");
     setAgentStatus("準備完了");
@@ -1774,18 +2212,46 @@ function App() {
     setIsAgentThreadMenuOpen(false);
   };
 
-  const deleteActiveAgentThread = () => {
-    if (!activeAgentThread || agentThreads.length <= 1) {
+  const deleteAgentThreadById = (threadId: string) => {
+    if (!agentThreads.some((thread) => thread.id === threadId)) {
       setIsAgentThreadMenuOpen(false);
       return;
     }
 
-    const result = deleteAgentThread(agentThreads, activeAgentThread.id);
-    setAgentThreads(result.threads);
-    setActiveAgentThreadId(result.nextActiveThreadId ?? result.threads[0]?.id ?? "agent-thread-default");
+    const confirmed = window.confirm("このチャットを削除します。会話ログは復元できません。");
+
+    if (!confirmed) {
+      return;
+    }
+
+    const result = deleteAgentThread(agentThreads, threadId);
+    const replacementThread =
+      result.threads.length === 0 ? createDefaultAgentThread(selectedMaterialSetId, new Date().toISOString()) : null;
+    const nextThreads = replacementThread ? [replacementThread] : result.threads;
+    const nextActiveThreadId =
+      threadId === activeAgentThreadId
+        ? result.nextActiveThreadId ?? replacementThread?.id ?? nextThreads[0]?.id ?? getDefaultAgentThreadId(selectedMaterialSetId)
+        : activeAgentThreadId;
+
+    setAgentThreads(nextThreads);
+    setActiveAgentThreadId(nextActiveThreadId);
     setAgentInput("");
+    setPendingAgentAttachment(null);
+    setAgentArtifacts([]);
+    setAgentWorkState(INITIAL_AGENT_WORK_STATE);
     setIsAgentThreadMenuOpen(false);
     setAgentStatus("チャットを削除しました");
+    void (async () => {
+      try {
+        await agentThreadsRepository.delete(threadId);
+        if (replacementThread) {
+          await saveAgentThreadSafely(replacementThread);
+        }
+      } catch (error) {
+        console.error("Failed to delete AGENT chat.", error);
+        setAgentError("チャットを削除できませんでした");
+      }
+    })();
   };
 
   const copyLatestAgentAnswer = async () => {
@@ -1803,6 +2269,68 @@ function App() {
     } catch (error) {
       console.error("Failed to copy AGENT answer.", error);
       setAgentError("AGENT回答のコピーに失敗しました");
+    }
+  };
+
+  const getRootSourceFilePathForArtifact = (artifact: AgentArtifact): string => {
+    let currentArtifact: AgentArtifact | undefined = artifact;
+
+    while (currentArtifact?.parentArtifactId) {
+      const parentArtifact = agentArtifacts.find((candidate) => candidate.id === currentArtifact?.parentArtifactId);
+
+      if (!parentArtifact) {
+        break;
+      }
+
+      currentArtifact = parentArtifact;
+    }
+
+    return currentArtifact?.sourceFilePath ?? artifact.sourceFilePath ?? artifact.outputFilePath;
+  };
+
+  const reviseAgentArtifact = (artifact: AgentArtifact): void => {
+    sendFileReferenceToAgent(
+      "image",
+      getFileNameFromPath(artifact.outputFilePath),
+      artifact.outputFilePath,
+      artifact.id,
+      getRootSourceFilePathForArtifact(artifact)
+    );
+  };
+
+  const restartFromAgentArtifactSource = (artifact: AgentArtifact): void => {
+    const rootSourceFilePath = getRootSourceFilePathForArtifact(artifact);
+    sendFileReferenceToAgent("image", getFileNameFromPath(rootSourceFilePath), rootSourceFilePath, null, rootSourceFilePath);
+  };
+
+  const adoptAgentArtifact = (artifact: AgentArtifact): void => {
+    setAgentStatus(`採用しました: ${getFileNameFromPath(artifact.outputFilePath)}`);
+  };
+
+  const discardAgentArtifact = async (artifact: AgentArtifact): Promise<void> => {
+    const confirmed = window.confirm("この生成画像を表示から外します。生成画像ファイルは削除しません。");
+
+    if (!confirmed || !activeAgentThread) {
+      return;
+    }
+
+    try {
+      await agentArtifactsRepository.discard(artifact.id, false);
+      await refreshAgentArtifacts(activeAgentThread.id);
+      setAgentStatus("生成画像を破棄しました");
+    } catch (error) {
+      console.error("Failed to discard AGENT artifact.", error);
+      setAgentError("生成画像を破棄できませんでした");
+    }
+  };
+
+  const openAgentArtifactFolder = async (artifact: AgentArtifact): Promise<void> => {
+    try {
+      await agentArtifactsRepository.openFolder(artifact.outputFilePath);
+      setAgentStatus("生成画像フォルダを開きました");
+    } catch (error) {
+      console.error("Failed to open AGENT artifact folder.", error);
+      setAgentError("生成画像フォルダを開けませんでした");
     }
   };
 
@@ -1853,26 +2381,55 @@ function App() {
   const previewActions = (
     <>
       {searchTarget === "images" ? (
-        <IconButton
-          disabled={!selectedImage || isCopyingImage}
-          icon={<Copy size={14} />}
-          label={isCopyingImage ? "コピー中" : "コピー"}
-          onClick={copySelectedImage}
-          variant="primary"
-        />
+        <>
+          <IconButton
+            disabled={!selectedImage}
+            icon={<Bot size={14} />}
+            iconOnly
+            label="AGENTへ送る"
+            onClick={() => {
+              if (selectedImage) {
+                sendImageToAgent(selectedImage);
+              }
+            }}
+          />
+          <IconButton
+            disabled={!selectedImage || isCopyingImage}
+            icon={<Copy size={14} />}
+            iconOnly
+            label={isCopyingImage ? "コピー中" : "コピー"}
+            onClick={copySelectedImage}
+            variant="primary"
+          />
+        </>
       ) : searchTarget === "documents" ? (
         <>
-          {selectedDocument && isDocxDocument(selectedDocument) ? (
-            <IconButton
-              disabled={!canCopySelectedDocumentText}
-              icon={<Copy size={14} />}
-              label="本文をコピー"
-              onClick={copySelectedDocumentText}
-            />
-          ) : null}
+          <IconButton
+            disabled={!selectedDocument}
+            icon={<Bot size={14} />}
+            iconOnly
+            label="AGENTへ送る"
+            onClick={() => {
+              if (selectedDocument) {
+                sendDocumentToAgent(selectedDocument);
+              }
+            }}
+          />
+          <IconButton
+            disabled={!selectedDocument}
+            icon={<Copy size={14} />}
+            iconOnly
+            label="コピー"
+            onClick={() => {
+              if (selectedDocument) {
+                void copyDocumentReference(selectedDocument);
+              }
+            }}
+          />
           <IconButton
             disabled={!selectedDocument || isOpeningDocument}
             icon={<ExternalLink size={14} />}
+            iconOnly
             label={isOpeningDocument ? "起動中" : "外部で開く"}
             onClick={openSelectedDocument}
             variant="primary"
@@ -1887,9 +2444,10 @@ function App() {
         aria-label={isPreviewCollapsed ? "プレビューを開く" : "プレビューを閉じる"}
         className="button previewToggleButton"
         onClick={() => setIsPreviewCollapsed((current) => !current)}
+        title={isPreviewCollapsed ? "プレビューを開く" : "プレビューを閉じる"}
         type="button"
       >
-        {isPreviewCollapsed ? "＜" : "V"}
+        {isPreviewCollapsed ? <ChevronRight size={14} aria-hidden="true" /> : <ChevronDown size={14} aria-hidden="true" />}
       </button>
     </>
   );
@@ -2136,6 +2694,8 @@ function App() {
           answer={activeAgentThread?.answerDraft ?? ""}
           editingThreadId={editingAgentThreadId}
           error={agentError}
+          artifacts={agentArtifacts}
+          getArtifactPreviewUrl={(artifact) => imageRepository.imagePathToPreviewUrl(artifact.outputFilePath)}
           input={agentInput}
           inputRef={agentInputRef}
           isAdapterSelectEnabled={isAgentAdapterSelectEnabled}
@@ -2143,7 +2703,9 @@ function App() {
           isDiagnosticsRunning={isAgentDiagnosticsRunning}
           isThreadMenuOpen={isAgentThreadMenuOpen}
           isSending={isAgentSending}
+          isWorkPanelExpanded={isAgentWorkPanelExpanded}
           onAdapterKindChange={changeAgentAdapterKind}
+          onAdoptArtifact={adoptAgentArtifact}
           onAnswerChange={(answerDraft) =>
             updateActiveAgentThread((thread) =>
               updateAgentThreadAnswer(thread, {
@@ -2155,18 +2717,28 @@ function App() {
           onCloseThreadMenu={() => setIsAgentThreadMenuOpen(false)}
           onCommitThreadTitle={commitAgentThreadTitle}
           onCreateThread={createNewAgentThread}
-          onDeleteThread={deleteActiveAgentThread}
+          onDeleteThread={deleteAgentThreadById}
+          onDiscardArtifact={(artifact) => {
+            void discardAgentArtifact(artifact);
+          }}
           onInputChange={setAgentInput}
+          onOpenArtifactFolder={(artifact) => {
+            void openAgentArtifactFolder(artifact);
+          }}
           onRenameThread={startRenamingActiveAgentThread}
           onReasoningEffortChange={changeAgentReasoningEffort}
           onGetAppDiagnostics={runAppDiagnostics}
           onOpenAppDataDir={openAppDataDir}
+          onRestartFromArtifactSource={restartFromAgentArtifactSource}
+          onReviseArtifact={reviseAgentArtifact}
           onRunDiagnostics={runAgentDiagnostics}
           onSend={sendAgentPrompt}
-          onThreadContextMenu={() => setIsAgentThreadMenuOpen(true)}
+          onToggleWorkPanel={() => setIsAgentWorkPanelExpanded((current) => !current)}
+          onThreadMenuToggle={() => setIsAgentThreadMenuOpen((current) => !current)}
           onThreadSelect={(threadId) => {
             setActiveAgentThreadId(threadId);
             setAgentInput("");
+            setPendingAgentAttachment(null);
             setAgentError("");
             setAgentStatus("準備完了");
             setIsAgentThreadMenuOpen(false);
@@ -2175,6 +2747,7 @@ function App() {
           status={agentStatus}
           threadTitleDraft={agentThreadTitleDraft}
           threads={agentThreads}
+          workState={agentWorkState}
           reasoningEffort={agentReasoningEffort}
         />
       ) : (
@@ -2396,7 +2969,7 @@ function App() {
                       <HighlightedText text={image.fileName} query={query} />
                     </strong>
                     <span>
-                      <HighlightedText text={image.parentFolderName || "フォルダなし"} query={query} />
+                      <HighlightedText text={getImageParentFolderDisplayName(image)} query={query} />
                     </span>
                   </span>
                   <span className="resultTags">

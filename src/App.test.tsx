@@ -84,6 +84,12 @@ const waitForInitialAppLoad = async (): Promise<void> => {
   await waitFor(() => expect(window.localStorage.getItem("sebastian.parts.v0")).not.toBeNull());
 };
 
+const openAgentChatMenu = (): HTMLElement => {
+  const chatButton = screen.getByRole("button", { name: "AGENTチャット" });
+  fireEvent.click(chatButton);
+  return screen.getByRole("listbox", { name: "AGENTチャット一覧" });
+};
+
 describe("App", () => {
   beforeEach(() => {
     window.localStorage.clear();
@@ -152,6 +158,7 @@ describe("App", () => {
     ]);
     expect(screen.getByRole("textbox", { name: "候補検索" })).toHaveClass("searchInput");
     expect(screen.getByRole("heading", { name: "プレビュー" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "AGENTへ送る" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "コピー" })).toBeInTheDocument();
     const reloadButton = screen.getByRole("button", { name: "再読込" });
     expect(reloadButton).toHaveClass("iconOnlyButton");
@@ -185,7 +192,11 @@ describe("App", () => {
     expect(screen.queryByRole("button", { name: "教材セット削除" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "教材フォルダ" })).not.toBeInTheDocument();
     expect(screen.getByText("このコメントセットにコメントはありません")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "新規コメント" }));
+    const newCommentButton = screen.getByRole("button", { name: "新規コメント" });
+    expect(newCommentButton).toHaveClass("iconOnlyButton");
+    expect(newCommentButton).toHaveAttribute("title", "新規コメント");
+    expect(newCommentButton).not.toHaveTextContent("新規コメント");
+    fireEvent.click(newCommentButton);
     fireEvent.change(screen.getByRole("textbox", { name: "コメント本文" }), {
       target: { value: "資料から読み取った根拠を使って説明できています。" }
     });
@@ -324,10 +335,14 @@ describe("App", () => {
 
     expect(await screen.findByRole("button", { name: "文書候補: photosynthesis.pdf" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "文書候補: edo-print.docx" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "AGENTへ送る: photosynthesis.pdf" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "コピー: photosynthesis.pdf" })).not.toBeInTheDocument();
     expect(screen.queryByText("C:\\Docs")).not.toBeInTheDocument();
 
     const preview = getPreviewSection();
     expect(within(preview).getByRole("heading", { name: "photosynthesis.pdf" })).toBeInTheDocument();
+    expect(within(preview).getByRole("button", { name: "AGENTへ送る" })).toBeInTheDocument();
+    expect(within(preview).getByRole("button", { name: "コピー" })).toBeInTheDocument();
     expect(within(preview).getByText("Biology")).toBeInTheDocument();
     expect(within(preview).getByText(".pdf")).toBeInTheDocument();
     expect(within(preview).getByText(new Date(samplePdfDocument.modifiedAt).toLocaleDateString("ja-JP"))).toBeInTheDocument();
@@ -339,6 +354,12 @@ describe("App", () => {
       expect(tauriCoreMock.invoke).toHaveBeenCalledWith("open_document_file", {
         filePath: "C:\\Docs\\Biology\\photosynthesis.pdf"
       })
+    );
+
+    fireEvent.click(within(preview).getByRole("button", { name: "AGENTへ送る" }));
+    expect(screen.getByRole("button", { name: "AGENT" })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByRole("textbox", { name: "AGENT入力" })).toHaveValue(
+      "添付文書: photosynthesis.pdf\nC:\\Docs\\Biology\\photosynthesis.pdf\n\nここに指示を書く"
     );
   });
 
@@ -678,11 +699,11 @@ describe("App", () => {
 
     expect(screen.getByText("AGENT / codex")).toBeInTheDocument();
     expect(screen.queryByRole("combobox", { name: "AGENT接続先" })).not.toBeInTheDocument();
-    const diagnosticsButton = screen.getByRole("button", { name: "診断" });
+    const diagnosticsButton = screen.getByRole("button", { name: "Codex診断" });
     expect(diagnosticsButton).not.toBeDisabled();
   });
 
-  it("shows app data diagnostics in AGENT mode and opens the data folder", async () => {
+  it("keeps SQLite details out of the normal AGENT screen and opens diagnostics on demand", async () => {
     tauriCoreMock.invoke.mockImplementation((command: string) => {
       if (command === "get_app_diagnostics") {
         return Promise.resolve({
@@ -708,8 +729,11 @@ describe("App", () => {
     await waitForInitialAppLoad();
 
     fireEvent.click(screen.getByRole("button", { name: "AGENT" }));
-    const diagnosticsGroup = screen.getByRole("group", { name: "データ保存先" });
-    fireEvent.click(within(diagnosticsGroup).getByRole("button", { name: "確認" }));
+    expect(screen.queryByRole("group", { name: "データ保存先" })).not.toBeInTheDocument();
+    expect(screen.queryByText("sebastian.sqlite")).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "アプリ診断" }));
+    const diagnosticsGroup = await screen.findByRole("group", { name: "診断情報" });
 
     await within(diagnosticsGroup).findByText("0.1.7");
     expect(within(diagnosticsGroup).getByText("sebastian.sqlite")).toBeInTheDocument();
@@ -735,7 +759,8 @@ describe("App", () => {
       await waitForInitialAppLoad();
 
       fireEvent.click(screen.getByRole("button", { name: "AGENT" }));
-      const diagnosticsGroup = screen.getByRole("group", { name: "データ保存先" });
+      fireEvent.click(screen.getByRole("button", { name: "アプリ診断" }));
+      const diagnosticsGroup = await screen.findByRole("group", { name: "診断情報" });
       fireEvent.click(within(diagnosticsGroup).getByRole("button", { name: "フォルダを開く" }));
 
       expect(await within(diagnosticsGroup).findByText("データ保存先を開けませんでした")).toBeInTheDocument();
@@ -788,7 +813,7 @@ describe("App", () => {
 
     expect(screen.getByText("AGENT / mock")).toBeInTheDocument();
     const adapterSelect = screen.getByRole("combobox", { name: "AGENT接続先" });
-    const diagnosticsButton = screen.getByRole("button", { name: "診断" });
+    const diagnosticsButton = screen.getByRole("button", { name: "Codex診断" });
     expect(adapterSelect).toHaveValue("mock");
     expect(diagnosticsButton).toBeDisabled();
 
@@ -851,6 +876,55 @@ describe("App", () => {
     );
   });
 
+  it("sends recent messages from the same AGENT chat to Codex without mixing other chats", async () => {
+    tauriCoreMock.invoke.mockImplementation((command: string) => {
+      if (command === "scan_image_folder") {
+        return Promise.resolve([]);
+      }
+
+      if (command === "codex_agent_turn") {
+        return Promise.resolve("Codex回答");
+      }
+
+      return Promise.resolve(null);
+    });
+
+    render(<App />);
+    await waitForInitialAppLoad();
+    fireEvent.click(screen.getByRole("button", { name: "AGENT" }));
+    fireEvent.change(screen.getByRole("textbox", { name: "AGENT入力" }), {
+      target: { value: "蒸散の説明を作って" }
+    });
+    fireEvent.click(screen.getByRole("button", { name: "送信" }));
+    await waitFor(() => expect(screen.getByRole("textbox", { name: "AGENT回答" })).toHaveValue("Codex回答"));
+
+    fireEvent.click(screen.getByRole("button", { name: "新チャット" }));
+    fireEvent.change(screen.getByRole("textbox", { name: "チャット名" }), { target: { value: "別チャット" } });
+    fireEvent.blur(screen.getByRole("textbox", { name: "チャット名" }));
+    fireEvent.change(screen.getByRole("textbox", { name: "AGENT入力" }), {
+      target: { value: "別チャットの内容" }
+    });
+    fireEvent.click(screen.getByRole("button", { name: "送信" }));
+    await waitFor(() => expect(tauriCoreMock.invoke.mock.calls.filter(([command]) => command === "codex_agent_turn")).toHaveLength(2));
+
+    fireEvent.click(screen.getByRole("button", { name: "AGENTチャット" }));
+    fireEvent.click(screen.getByRole("option", { name: "最初のチャット" }));
+    fireEvent.change(screen.getByRole("textbox", { name: "AGENT入力" }), {
+      target: { value: "さっきの説明を短くして" }
+    });
+    fireEvent.click(screen.getByRole("button", { name: "送信" }));
+
+    await waitFor(() => expect(tauriCoreMock.invoke.mock.calls.filter(([command]) => command === "codex_agent_turn")).toHaveLength(3));
+    const codexCalls = tauriCoreMock.invoke.mock.calls.filter(([command]) => command === "codex_agent_turn");
+    const latestCodexCall = codexCalls[codexCalls.length - 1];
+    expect(latestCodexCall?.[1]).toEqual({
+      effort: "high",
+      prompt: expect.stringContaining("## 同じチャット内の会話履歴")
+    });
+    expect(latestCodexCall?.[1]?.prompt).toContain("蒸散の説明を作って");
+    expect(latestCodexCall?.[1]?.prompt).not.toContain("別チャットの内容");
+  });
+
   it("runs Codex diagnostics when the codex adapter is selected", async () => {
     tauriCoreMock.invoke.mockImplementation((command: string) => {
       if (command === "scan_image_folder") {
@@ -867,8 +941,8 @@ describe("App", () => {
     await waitForInitialAppLoad();
     fireEvent.click(screen.getByRole("button", { name: "AGENT" }));
 
-    expect(screen.getByRole("button", { name: "診断" })).not.toBeDisabled();
-    fireEvent.click(screen.getByRole("button", { name: "診断" }));
+    expect(screen.getByRole("button", { name: "Codex診断" })).not.toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: "Codex診断" }));
 
     await waitFor(() =>
       expect(screen.getByRole("status")).toHaveTextContent(
@@ -1023,9 +1097,7 @@ describe("App", () => {
     await waitForInitialAppLoad();
 
     fireEvent.click(screen.getByRole("button", { name: "AGENT" }));
-    fireEvent.change(screen.getByRole("combobox", { name: "AGENTチャット" }), {
-      target: { value: "__new__" }
-    });
+    fireEvent.click(screen.getByRole("button", { name: "新チャット" }));
 
     const nameInput = screen.getByRole("textbox", { name: "チャット名" });
     expect(nameInput).toHaveFocus();
@@ -1033,9 +1105,8 @@ describe("App", () => {
     fireEvent.change(nameInput, { target: { value: "生物 遺伝子発現" } });
     fireEvent.keyDown(nameInput, { key: "Enter" });
 
-    const chatSelect = screen.getByRole("combobox", { name: "AGENTチャット" });
-    expect((chatSelect as HTMLSelectElement).value).toMatch(/^agent-thread-/);
-    expect(screen.getByRole("option", { name: "生物 遺伝子発現" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "AGENTチャット" })).toHaveTextContent("生物 遺伝子発現");
+    expect(within(openAgentChatMenu()).getByRole("option", { name: "生物 遺伝子発現" })).toBeInTheDocument();
   });
 
   it("keeps editable answers separated by AGENT chat", async () => {
@@ -1043,47 +1114,70 @@ describe("App", () => {
     await waitForInitialAppLoad();
 
     fireEvent.click(screen.getByRole("button", { name: "AGENT" }));
-    const firstThreadId = (screen.getByRole("combobox", { name: "AGENTチャット" }) as HTMLSelectElement).value;
     fireEvent.change(screen.getByRole("textbox", { name: "AGENT回答" }), { target: { value: "生物の回答" } });
 
-    fireEvent.change(screen.getByRole("combobox", { name: "AGENTチャット" }), {
-      target: { value: "__new__" }
-    });
+    fireEvent.click(screen.getByRole("button", { name: "新チャット" }));
     const nameInput = screen.getByRole("textbox", { name: "チャット名" });
     fireEvent.change(nameInput, { target: { value: "化学 酸化還元" } });
     fireEvent.keyDown(nameInput, { key: "Enter" });
     fireEvent.change(screen.getByRole("textbox", { name: "AGENT回答" }), { target: { value: "化学の回答" } });
 
-    fireEvent.change(screen.getByRole("combobox", { name: "AGENTチャット" }), {
-      target: { value: firstThreadId }
-    });
+    fireEvent.click(within(openAgentChatMenu()).getByRole("option", { name: "最初のチャット" }));
 
     expect(screen.getByRole("textbox", { name: "AGENT回答" })).toHaveValue("生物の回答");
   });
 
-  it("renames and deletes an AGENT chat from the right-click menu", async () => {
+  it("separates AGENT chats by material set", async () => {
     render(<App />);
     await waitForInitialAppLoad();
 
+    fireEvent.click(screen.getByRole("button", { name: "教材セット追加" }));
+    fireEvent.change(await screen.findByRole("textbox", { name: "教材セット名" }), { target: { value: "生物基礎" } });
+    fireEvent.click(screen.getByRole("button", { name: "教材セット保存" }));
+    await waitFor(() => expect(screen.queryByRole("textbox", { name: "教材セット名" })).not.toBeInTheDocument());
+    const bioSetId = (screen.getByRole("combobox", { name: "教材セット" }) as HTMLSelectElement).value;
+
     fireEvent.click(screen.getByRole("button", { name: "AGENT" }));
-    fireEvent.change(screen.getByRole("combobox", { name: "AGENTチャット" }), {
-      target: { value: "__new__" }
-    });
-    fireEvent.change(screen.getByRole("textbox", { name: "チャット名" }), { target: { value: "仮チャット" } });
+    fireEvent.click(screen.getByRole("button", { name: "新チャット" }));
+    fireEvent.change(screen.getByRole("textbox", { name: "チャット名" }), { target: { value: "生物専用チャット" } });
     fireEvent.keyDown(screen.getByRole("textbox", { name: "チャット名" }), { key: "Enter" });
+    expect(screen.getByRole("button", { name: "AGENTチャット" })).toHaveTextContent("生物専用チャット");
 
-    fireEvent.contextMenu(screen.getByRole("combobox", { name: "AGENTチャット" }));
-    fireEvent.click(screen.getByRole("menuitem", { name: "名前の変更" }));
-    fireEvent.change(screen.getByRole("textbox", { name: "チャット名" }), { target: { value: "地学 地層" } });
-    fireEvent.keyDown(screen.getByRole("textbox", { name: "チャット名" }), { key: "Enter" });
+    fireEvent.change(screen.getByRole("combobox", { name: "教材セット" }), { target: { value: "__all__" } });
+    await waitFor(() => expect(screen.getByRole("button", { name: "AGENTチャット" })).toHaveTextContent("最初のチャット"));
+    expect(within(openAgentChatMenu()).queryByRole("option", { name: "生物専用チャット" })).not.toBeInTheDocument();
 
-    expect(screen.getByRole("option", { name: "地学 地層" })).toBeInTheDocument();
+    fireEvent.change(screen.getByRole("combobox", { name: "教材セット" }), { target: { value: bioSetId } });
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "AGENTチャット" })).toHaveTextContent("生物専用チャット")
+    );
+  });
 
-    fireEvent.contextMenu(screen.getByRole("combobox", { name: "AGENTチャット" }));
-    fireEvent.click(screen.getByRole("menuitem", { name: "チャットの削除" }));
+  it("renames and deletes an AGENT chat from the chat dropdown after confirmation", async () => {
+    const confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(true);
+    render(<App />);
+    await waitForInitialAppLoad();
 
-    expect(screen.queryByRole("option", { name: "地学 地層" })).not.toBeInTheDocument();
-    expect(screen.getByRole("combobox", { name: "AGENTチャット" })).toHaveValue("agent-thread-default");
+    try {
+      fireEvent.click(screen.getByRole("button", { name: "AGENT" }));
+      fireEvent.click(screen.getByRole("button", { name: "新チャット" }));
+      fireEvent.change(screen.getByRole("textbox", { name: "チャット名" }), { target: { value: "仮チャット" } });
+      fireEvent.keyDown(screen.getByRole("textbox", { name: "チャット名" }), { key: "Enter" });
+
+      fireEvent.click(screen.getByRole("button", { name: "チャット名を変更" }));
+      fireEvent.change(screen.getByRole("textbox", { name: "チャット名" }), { target: { value: "地学 地層" } });
+      fireEvent.keyDown(screen.getByRole("textbox", { name: "チャット名" }), { key: "Enter" });
+
+      expect(within(openAgentChatMenu()).getByRole("option", { name: "地学 地層" })).toBeInTheDocument();
+
+      fireEvent.click(screen.getByRole("button", { name: "チャットを削除: 地学 地層" }));
+
+      expect(confirmSpy).toHaveBeenCalledWith("このチャットを削除します。会話ログは復元できません。");
+      expect(within(openAgentChatMenu()).queryByRole("option", { name: "地学 地層" })).not.toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "AGENTチャット" })).toHaveTextContent("最初のチャット");
+    } finally {
+      confirmSpy.mockRestore();
+    }
   });
 
   it("sends an AGENT prompt with Ctrl+Enter and places the mock response in an editable answer field", async () => {
@@ -1589,15 +1683,17 @@ describe("App", () => {
     expect(previewBody).not.toContainElement(copyButton);
 
     const collapseButton = within(previewSection).getByRole("button", { name: "プレビューを閉じる" });
-    expect(collapseButton).toHaveTextContent("V");
+    expect(collapseButton.querySelector(".lucide-chevron-down")).not.toBeNull();
     expect(collapseButton).not.toHaveTextContent("閉じる");
+    expect(collapseButton).not.toHaveTextContent("V");
 
     fireEvent.click(collapseButton);
 
     expect(screen.queryByRole("img", { name: "photo-a.jpg" })).not.toBeInTheDocument();
     const expandButton = within(previewSection).getByRole("button", { name: "プレビューを開く" });
-    expect(expandButton).toHaveTextContent("＜");
+    expect(expandButton.querySelector(".lucide-chevron-right")).not.toBeNull();
     expect(expandButton).not.toHaveTextContent("開く");
+    expect(expandButton).not.toHaveTextContent("＜");
 
     fireEvent.click(copyButton);
 
@@ -1636,5 +1732,79 @@ describe("App", () => {
     const secondPanel = getImagePreviewPanel();
     expect(secondPanel).not.toBe(firstPanel);
     expect(secondPanel).toHaveStyle({ height: "236px" });
+  });
+
+  it("sends an image preview reference to AGENT without executing immediately", async () => {
+    window.localStorage.setItem(
+      "sebastian.imageFolders.v0",
+      JSON.stringify([{ id: "C:\\Images", path: "C:\\Images", addedAt: "2026-06-12T00:00:00.000Z" }])
+    );
+    tauriCoreMock.invoke.mockImplementation((command: string) => {
+      if (command === "scan_image_folder") {
+        return Promise.resolve([sampleImage]);
+      }
+
+      if (command === "codex_agent_turn") {
+        return Promise.resolve("Codex回答");
+      }
+
+      return Promise.resolve(null);
+    });
+
+    render(<App />);
+    await waitForInitialAppLoad();
+    fireEvent.change(screen.getByRole("combobox", { name: "検索対象" }), { target: { value: "images" } });
+
+    expect(await screen.findByRole("button", { name: "画像候補: photo-a.jpg" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "AGENTへ送る: photo-a.jpg" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "コピー: photo-a.jpg" })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "AGENTへ送る" }));
+
+    expect(screen.getByRole("button", { name: "AGENT" })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByRole("textbox", { name: "AGENT入力" })).toHaveValue(
+      "添付画像: photo-a.jpg\nC:\\Images\\photo-a.jpg\n\nここに指示を書く"
+    );
+    expect(tauriCoreMock.invoke.mock.calls.some(([command]) => command === "codex_agent_turn")).toBe(false);
+  });
+
+  it("stops text erasing image requests before local artifact creation", async () => {
+    window.localStorage.setItem(
+      "sebastian.imageFolders.v0",
+      JSON.stringify([{ id: "C:\\Images", path: "C:\\Images", addedAt: "2026-06-12T00:00:00.000Z" }])
+    );
+    tauriCoreMock.invoke.mockImplementation((command: string) => {
+      if (command === "scan_image_folder") {
+        return Promise.resolve([sampleImage]);
+      }
+
+      if (command === "create_agent_image_artifact") {
+        return Promise.resolve({
+          id: "artifact-1",
+          chatId: "agent-thread-default",
+          sourceFilePath: "C:\\Images\\photo-a.jpg",
+          outputFilePath: "C:\\App\\artifacts\\images\\photo-a.png",
+          parentArtifactId: null,
+          createdAt: "2026-06-24T00:00:00.000Z",
+          prompt: "文字消しして",
+          status: "active"
+        });
+      }
+
+      return Promise.resolve(null);
+    });
+
+    render(<App />);
+    await waitForInitialAppLoad();
+    fireEvent.change(screen.getByRole("combobox", { name: "検索対象" }), { target: { value: "images" } });
+    await screen.findByRole("button", { name: "画像候補: photo-a.jpg" });
+    fireEvent.click(screen.getByRole("button", { name: "AGENTへ送る" }));
+    fireEvent.change(screen.getByRole("textbox", { name: "AGENT入力" }), {
+      target: { value: "文字消しして" }
+    });
+    fireEvent.click(screen.getByRole("button", { name: "送信" }));
+
+    const agentAnswer = await screen.findByRole("textbox", { name: "AGENT回答" });
+    expect((agentAnswer as HTMLTextAreaElement).value).toContain("画像によって品質差が大きく");
+    expect(tauriCoreMock.invoke.mock.calls.some(([command]) => command === "create_agent_image_artifact")).toBe(false);
   });
 });
