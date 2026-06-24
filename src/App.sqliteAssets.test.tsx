@@ -996,14 +996,14 @@ describe("App SQLite asset loading", () => {
 
     render(<App />);
 
-    expect(await screen.findByRole("button", { name: "画像候補: image-104.jpg" })).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "画像候補: image-4.jpg" })).not.toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: "画像候補: image-0.jpg" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "画像候補: image-104.jpg" })).not.toBeInTheDocument();
     expect(screen.getByText("105件中100件を表示")).toBeInTheDocument();
     expect(invoke.mock.calls.some(([command]) => command === "scan_image_folder")).toBe(false);
 
     fireEvent.click(screen.getByRole("button", { name: "さらに表示" }));
 
-    expect(await screen.findByRole("button", { name: "画像候補: image-4.jpg" })).toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: "画像候補: image-104.jpg" })).toBeInTheDocument();
     expect(screen.getByText("105件中105件を表示")).toBeInTheDocument();
   });
 

@@ -389,6 +389,56 @@ textarea {
   justify-content: flex-end;
 }
 
+.assetSortControl {
+  position: relative;
+}
+
+.assetSortButton {
+  min-width: 26px;
+  width: 26px;
+}
+
+.assetSortMenu {
+  background: #ffffff;
+  border: 1px solid #b9c5cf;
+  border-radius: 4px;
+  box-shadow: 0 6px 16px rgb(27 39 49 / 14%);
+  display: grid;
+  min-width: 142px;
+  padding: 3px;
+  position: absolute;
+  right: 0;
+  top: 34px;
+  z-index: 5;
+}
+
+.assetSortMenu button {
+  align-items: center;
+  background: transparent;
+  border: 0;
+  border-radius: 3px;
+  color: #17212b;
+  cursor: pointer;
+  display: grid;
+  font-size: 0.72rem;
+  gap: 5px;
+  grid-template-columns: 15px minmax(0, 1fr);
+  min-height: 26px;
+  padding: 4px 7px 4px 4px;
+  text-align: left;
+}
+
+.assetSortMenu button:hover,
+.assetSortMenu button.selected {
+  background: #e8f0f3;
+}
+
+.assetSortCheck {
+  color: #315f7d;
+  display: inline-flex;
+  justify-content: center;
+}
+
 .searchBox {
   align-items: center;
   background: #ffffff;
@@ -418,7 +468,7 @@ textarea {
   font-size: 0.72rem;
   min-height: 24px;
   padding: 1px 18px 1px 5px;
-  width: 4.7rem;
+  width: 4.2rem;
 }
 
 .folderBrowse {
@@ -850,7 +900,7 @@ textarea {
 }
 
 .searchTargetSelect {
-  width: 4.7rem;
+  width: 4.2rem;
 }
 
 .searchInput {

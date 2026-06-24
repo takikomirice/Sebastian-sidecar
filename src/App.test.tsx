@@ -545,11 +545,11 @@ describe("App", () => {
     const searchPanel = screen.getByRole("region", { name: "候補検索" });
     expect(await within(getPreviewSection()).findByRole("heading", { name: "photosynthesis.pdf" })).toBeInTheDocument();
 
-    fireEvent.keyDown(searchPanel, { key: "ArrowDown" });
+    fireEvent.keyDown(searchPanel, { key: "ArrowUp" });
 
     expect(await within(getPreviewSection()).findByRole("heading", { name: "edo-print.docx" })).toBeInTheDocument();
 
-    fireEvent.keyDown(searchPanel, { key: "ArrowUp" });
+    fireEvent.keyDown(searchPanel, { key: "ArrowDown" });
 
     expect(await within(getPreviewSection()).findByRole("heading", { name: "photosynthesis.pdf" })).toBeInTheDocument();
   });
@@ -686,7 +686,7 @@ describe("App", () => {
     tauriCoreMock.invoke.mockImplementation((command: string) => {
       if (command === "get_app_diagnostics") {
         return Promise.resolve({
-          appVersion: "0.1.6",
+          appVersion: "0.1.7",
           productName: "Sebastian",
           identifier: "jp.local.sebastian",
           appDataDir: "C:\\Users\\teacher\\AppData\\Roaming\\jp.local.sebastian",
@@ -711,7 +711,7 @@ describe("App", () => {
     const diagnosticsGroup = screen.getByRole("group", { name: "データ保存先" });
     fireEvent.click(within(diagnosticsGroup).getByRole("button", { name: "確認" }));
 
-    await within(diagnosticsGroup).findByText("0.1.6");
+    await within(diagnosticsGroup).findByText("0.1.7");
     expect(within(diagnosticsGroup).getByText("sebastian.sqlite")).toBeInTheDocument();
     expect(within(diagnosticsGroup).getByText("DBあり")).toBeInTheDocument();
 

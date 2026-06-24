@@ -1,4 +1,5 @@
 import type { DocumentText } from "../storage/sqliteDatabase";
+import { sortAssets, type AssetSortMode } from "../files/assetSort";
 import { getQueryTerms, matchesAllQueryTerms, normalizeQueryText } from "../search/queryTerms";
 import type { DocumentAsset } from "./documentTypes";
 import { normalizeDocumentExtension } from "./documentTypes";
@@ -99,25 +100,18 @@ export const matchesDocumentQuery = (
 export const getDocumentSearchResults = (
   documents: DocumentAsset[],
   query: string,
-  documentTexts: DocumentText[] = []
+  documentTexts: DocumentText[] = [],
+  sortMode?: AssetSortMode
 ): DocumentSearchResult[] => {
   const documentTextLookup = createDocumentTextLookup(documentTexts);
 
-  return documents
+  const results = documents
     .filter((document) => matchesDocumentQuery(document, query, getDocumentTextForAsset(documentTextLookup, document)))
-    .map((document) => {
+    .map((document): DocumentSearchResult => {
       const textSnippet = createBodySnippet(document, query, getDocumentTextForAsset(documentTextLookup, document));
 
       return textSnippet ? { ...document, textSnippet } : document;
-    })
-    .sort((left, right) => {
-      const modifiedAtComparison = right.modifiedAt.localeCompare(left.modifiedAt);
+    });
 
-      if (modifiedAtComparison !== 0) {
-        return modifiedAtComparison;
-      }
-
-      return left.fileName.localeCompare(right.fileName, "ja-JP");
-    })
-    .slice(0, DOCUMENT_RESULT_LIMIT);
+  return sortAssets(results, sortMode).slice(0, DOCUMENT_RESULT_LIMIT);
 };

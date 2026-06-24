@@ -36,7 +36,7 @@ describe("imageSearch", () => {
     expect(matchesImageQuery(sampleImage(), "worksheet")).toBe(false);
   });
 
-  it("returns up to twenty matching images sorted by modifiedAt descending", () => {
+  it("returns up to twenty matching images sorted by natural name order by default", () => {
     const images = Array.from({ length: 22 }, (_, index) =>
       sampleImage({
         id: `image-${index}`,
@@ -49,6 +49,24 @@ describe("imageSearch", () => {
 
     expect(getImageSearchResults(images, "map")).toHaveLength(20);
     expect(getImageSearchResults(images, "map").map((image) => image.id).slice(0, 3)).toEqual([
+      "image-0",
+      "image-1",
+      "image-2"
+    ]);
+  });
+
+  it("uses the requested image sort mode", () => {
+    const images = Array.from({ length: 22 }, (_, index) =>
+      sampleImage({
+        id: `image-${index}`,
+        fileName: `map-${index}.png`,
+        filePath: `C:\\Materials\\Maps\\map-${index}.png`,
+        extension: ".png",
+        modifiedAt: `2026-06-${String(index + 1).padStart(2, "0")}T00:00:00.000Z`
+      })
+    );
+
+    expect(getImageSearchResults(images, "map", "modifiedDesc").map((image) => image.id).slice(0, 3)).toEqual([
       "image-21",
       "image-20",
       "image-19"

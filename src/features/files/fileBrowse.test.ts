@@ -57,7 +57,7 @@ describe("fileBrowse", () => {
     ]);
   });
 
-  it("returns a sorted browse page without the twenty result cap", () => {
+  it("returns a natural-name sorted browse page without the twenty result cap", () => {
     const documents = Array.from({ length: 25 }, (_, index) =>
       sampleDocument({
         id: `document-${index}`,
@@ -70,6 +70,21 @@ describe("fileBrowse", () => {
     const page = getPagedBrowseAssets(documents, 25);
 
     expect(page).toHaveLength(25);
+    expect(page.map((document) => document.id).slice(0, 3)).toEqual(["document-0", "document-1", "document-2"]);
+  });
+
+  it("uses the requested browse sort mode", () => {
+    const documents = Array.from({ length: 25 }, (_, index) =>
+      sampleDocument({
+        id: `document-${index}`,
+        fileName: `lesson-${index}.pdf`,
+        filePath: `C:\\Materials\\Biology\\lesson-${index}.pdf`,
+        modifiedAt: `2026-06-${String(index + 1).padStart(2, "0")}T00:00:00.000Z`
+      })
+    );
+
+    const page = getPagedBrowseAssets(documents, 25, "modifiedDesc");
+
     expect(page.map((document) => document.id).slice(0, 3)).toEqual(["document-24", "document-23", "document-22"]);
   });
 });

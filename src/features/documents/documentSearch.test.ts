@@ -184,7 +184,7 @@ describe("documentSearch", () => {
     ]);
   });
 
-  it("returns up to twenty matching documents sorted by modifiedAt descending", () => {
+  it("returns up to twenty matching documents sorted by natural name order by default", () => {
     const documents = Array.from({ length: 22 }, (_, index) =>
       sampleDocument({
         id: `document-${index}`,
@@ -197,6 +197,24 @@ describe("documentSearch", () => {
 
     expect(getDocumentSearchResults(documents, "lesson")).toHaveLength(20);
     expect(getDocumentSearchResults(documents, "lesson").map((document) => document.id).slice(0, 3)).toEqual([
+      "document-0",
+      "document-1",
+      "document-2"
+    ]);
+  });
+
+  it("uses the requested document sort mode", () => {
+    const documents = Array.from({ length: 22 }, (_, index) =>
+      sampleDocument({
+        id: `document-${index}`,
+        fileName: `lesson-${index}.docx`,
+        filePath: `C:\\Materials\\Lessons\\lesson-${index}.docx`,
+        extension: ".docx",
+        modifiedAt: `2026-06-${String(index + 1).padStart(2, "0")}T00:00:00.000Z`
+      })
+    );
+
+    expect(getDocumentSearchResults(documents, "lesson", [], "modifiedDesc").map((document) => document.id).slice(0, 3)).toEqual([
       "document-21",
       "document-20",
       "document-19"

@@ -1,4 +1,5 @@
 import type { ImageAsset } from "../../types/image";
+import { sortAssets, type AssetSortMode } from "../files/assetSort";
 import { getQueryTerms, matchesAllQueryTerms, normalizeQueryText } from "../search/queryTerms";
 
 const IMAGE_RESULT_LIMIT = 20;
@@ -26,16 +27,8 @@ export const matchesImageQuery = (image: ImageAsset, query: string): boolean => 
   return matchesAllQueryTerms(searchableText, query);
 };
 
-export const getImageSearchResults = (images: ImageAsset[], query: string): ImageAsset[] =>
-  images
-    .filter((image) => matchesImageQuery(image, query))
-    .sort((left, right) => {
-      const modifiedAtComparison = right.modifiedAt.localeCompare(left.modifiedAt);
-
-      if (modifiedAtComparison !== 0) {
-        return modifiedAtComparison;
-      }
-
-      return left.fileName.localeCompare(right.fileName, "ja-JP");
-    })
-    .slice(0, IMAGE_RESULT_LIMIT);
+export const getImageSearchResults = (
+  images: ImageAsset[],
+  query: string,
+  sortMode?: AssetSortMode
+): ImageAsset[] => sortAssets(images.filter((image) => matchesImageQuery(image, query)), sortMode).slice(0, IMAGE_RESULT_LIMIT);

@@ -1,5 +1,7 @@
 import {
   Bot,
+  Check,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
   Copy,
@@ -66,6 +68,12 @@ import {
   getPagedBrowseAssets,
   type AssetBrowseFolder
 } from "./features/files/fileBrowse";
+import {
+  ASSET_SORT_OPTIONS,
+  getInitialAssetSortMode,
+  saveAssetSortMode,
+  type AssetSortMode
+} from "./features/files/assetSort";
 import { getAdjacentImagePath, getVisibleImageSelectionPath, isImageCopyShortcut } from "./features/images/imageInteraction";
 import { getImageSearchResults } from "./features/images/imageSearch";
 import { ALL_MATERIAL_SETS_ID } from "./features/materialSets/materialSetsRepository";
@@ -329,6 +337,8 @@ function App() {
   const [selectedImageBrowseFolderPath, setSelectedImageBrowseFolderPath] = useState<string | null>(null);
   const [selectedDocumentBrowseFolderPath, setSelectedDocumentBrowseFolderPath] = useState<string | null>(null);
   const [browseResultLimit, setBrowseResultLimit] = useState(BROWSE_PAGE_SIZE);
+  const [assetSortMode, setAssetSortMode] = useState<AssetSortMode>(() => getInitialAssetSortMode());
+  const [isAssetSortMenuOpen, setIsAssetSortMenuOpen] = useState(false);
   const [commentQuery, setCommentQuery] = useState("");
   const [selectedCommentSetId, setSelectedCommentSetId] = useState(DEFAULT_COMMENT_SET_ID);
   const [commentSetDraftId, setCommentSetDraftId] = useState<string | null>(null);
@@ -477,16 +487,16 @@ function App() {
   const imageSearchResults = useMemo(
     () =>
       isBrowseQuery
-        ? getPagedBrowseAssets(folderFilteredImages, browseResultLimit)
-        : getImageSearchResults(folderFilteredImages, query),
-    [browseResultLimit, folderFilteredImages, isBrowseQuery, query]
+        ? getPagedBrowseAssets(folderFilteredImages, browseResultLimit, assetSortMode)
+        : getImageSearchResults(folderFilteredImages, query, assetSortMode),
+    [assetSortMode, browseResultLimit, folderFilteredImages, isBrowseQuery, query]
   );
   const documentSearchResults = useMemo<DocumentSearchResult[]>(
     () =>
       isBrowseQuery
-        ? getPagedBrowseAssets(folderFilteredDocuments, browseResultLimit)
-        : getDocumentSearchResults(folderFilteredDocuments, query, documentTexts),
-    [browseResultLimit, documentTexts, folderFilteredDocuments, isBrowseQuery, query]
+        ? getPagedBrowseAssets(folderFilteredDocuments, browseResultLimit, assetSortMode)
+        : getDocumentSearchResults(folderFilteredDocuments, query, documentTexts, assetSortMode),
+    [assetSortMode, browseResultLimit, documentTexts, folderFilteredDocuments, isBrowseQuery, query]
   );
   const selectedImage = useMemo(
     () => visibleImages.find((image) => image.filePath === selectedImagePath) ?? null,
@@ -526,6 +536,13 @@ function App() {
     setIsEditing(false);
     setImageError("");
     setDocumentError("");
+    setIsAssetSortMenuOpen(false);
+  };
+
+  const changeAssetSortMode = (nextSortMode: AssetSortMode) => {
+    setAssetSortMode(nextSortMode);
+    saveAssetSortMode(nextSortMode);
+    setIsAssetSortMenuOpen(false);
   };
 
   const changeSearchTargetByDirection = (direction: ShortcutDirection) => {
@@ -2198,6 +2215,43 @@ function App() {
             />
           </label>
           <div className="searchActions">
+            {searchTarget !== "parts" ? (
+              <div className="assetSortControl">
+                <button
+                  aria-expanded={isAssetSortMenuOpen}
+                  aria-haspopup="menu"
+                  aria-label="並び順"
+                  className="button iconOnlyButton assetSortButton"
+                  onClick={() => setIsAssetSortMenuOpen((isOpen) => !isOpen)}
+                  type="button"
+                >
+                  <ChevronDown size={14} aria-hidden="true" />
+                </button>
+                {isAssetSortMenuOpen ? (
+                  <div className="assetSortMenu" role="menu">
+                    {ASSET_SORT_OPTIONS.map((option) => {
+                      const isSelected = option.value === assetSortMode;
+
+                      return (
+                        <button
+                          className={isSelected ? "selected" : ""}
+                          key={option.value}
+                          onClick={() => changeAssetSortMode(option.value)}
+                          role="menuitemradio"
+                          aria-checked={isSelected}
+                          type="button"
+                        >
+                          <span className="assetSortCheck">
+                            {isSelected ? <Check size={13} aria-hidden="true" /> : null}
+                          </span>
+                          <span>{option.label}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                ) : null}
+              </div>
+            ) : null}
             {searchTarget === "parts" ? (
               <IconButton icon={<FilePlus2 size={14} />} label="新規" onClick={startNewPart} />
             ) : searchTarget === "documents" ? (

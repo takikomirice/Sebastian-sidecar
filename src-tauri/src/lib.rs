@@ -1733,7 +1733,7 @@ mod sqlite_repository_tests {
         let diagnostics = build_app_diagnostics(
             &repository,
             AppDiagnosticsInput {
-                app_version: "0.1.6".to_string(),
+                app_version: "0.1.7".to_string(),
                 product_name: "Sebastian".to_string(),
                 identifier: "jp.local.sebastian".to_string(),
                 app_data_dir: app_data_dir.clone(),
@@ -1741,7 +1741,7 @@ mod sqlite_repository_tests {
             },
         );
 
-        assert_eq!(diagnostics.app_version, "0.1.6");
+        assert_eq!(diagnostics.app_version, "0.1.7");
         assert_eq!(diagnostics.product_name, "Sebastian");
         assert_eq!(diagnostics.identifier, "jp.local.sebastian");
         assert_eq!(diagnostics.app_data_dir, app_data_dir.to_string_lossy());
@@ -1765,7 +1765,7 @@ mod sqlite_repository_tests {
         let diagnostics = build_app_diagnostics(
             &repository,
             AppDiagnosticsInput {
-                app_version: "0.1.6".to_string(),
+                app_version: "0.1.7".to_string(),
                 product_name: "Sebastian".to_string(),
                 identifier: "jp.local.sebastian".to_string(),
                 app_data_dir,

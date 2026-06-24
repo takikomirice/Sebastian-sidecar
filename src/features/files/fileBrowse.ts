@@ -1,3 +1,5 @@
+import { sortAssets, type AssetSortMode } from "./assetSort";
+
 export type BrowseableAsset = {
   fileName: string;
   filePath: string;
@@ -72,16 +74,13 @@ export const filterAssetsByBrowseFolder = <Asset extends BrowseableAsset>(
   return assets.filter((asset) => isPathInsideFolder(asset.filePath, folderPath));
 };
 
-export const sortBrowseAssets = <Asset extends BrowseableAsset>(assets: Asset[]): Asset[] =>
-  [...assets].sort((left, right) => {
-    const modifiedAtComparison = right.modifiedAt.localeCompare(left.modifiedAt);
+export const sortBrowseAssets = <Asset extends BrowseableAsset>(
+  assets: Asset[],
+  sortMode?: AssetSortMode
+): Asset[] => sortAssets(assets, sortMode);
 
-    if (modifiedAtComparison !== 0) {
-      return modifiedAtComparison;
-    }
-
-    return left.fileName.localeCompare(right.fileName, "ja-JP");
-  });
-
-export const getPagedBrowseAssets = <Asset extends BrowseableAsset>(assets: Asset[], limit: number): Asset[] =>
-  sortBrowseAssets(assets).slice(0, Math.max(0, limit));
+export const getPagedBrowseAssets = <Asset extends BrowseableAsset>(
+  assets: Asset[],
+  limit: number,
+  sortMode?: AssetSortMode
+): Asset[] => sortBrowseAssets(assets, sortMode).slice(0, Math.max(0, limit));
