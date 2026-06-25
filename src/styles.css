@@ -240,6 +240,24 @@ textarea {
   gap: 4px;
 }
 
+.commentSetActions .button.active {
+  background: #dfecef;
+  border-color: #7fa5b5;
+  color: #234757;
+}
+
+.duplicateModeRow {
+  align-items: stretch;
+  display: grid;
+  gap: 4px;
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+
+.duplicateTargetEmpty {
+  align-self: center;
+  margin: 0;
+}
+
 .commentSetEditor {
   background: #ffffff;
   border: 1px solid #d5dde4;
@@ -272,9 +290,13 @@ textarea {
   border-bottom: 1px solid #dce2e7;
   display: grid;
   gap: 4px;
-  grid-template-columns: 20px auto auto minmax(0, 1fr);
+  grid-template-columns: 20px auto minmax(0, 1fr) auto;
   min-height: 42px;
   padding: 4px 5px;
+}
+
+.commentRow.duplicateMode {
+  grid-template-columns: 20px auto auto minmax(0, 1fr) auto;
 }
 
 .commentRow.selected {
@@ -586,6 +608,29 @@ textarea {
   align-items: flex-start;
   flex-wrap: wrap;
   row-gap: 2px;
+}
+
+.partResultRow {
+  cursor: default;
+  padding: 3px 5px;
+}
+
+.partResultCopy {
+  flex: 0 0 auto;
+}
+
+.partResultSelect {
+  align-items: center;
+  background: transparent;
+  border: 0;
+  color: inherit;
+  cursor: pointer;
+  display: flex;
+  flex: 1 1 auto;
+  min-height: 24px;
+  min-width: 0;
+  padding: 0;
+  text-align: left;
 }
 
 .resultMain {

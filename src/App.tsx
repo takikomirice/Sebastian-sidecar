@@ -7,7 +7,6 @@ import {
   Copy,
   Edit3,
   ExternalLink,
-  FilePlus2,
   FolderPlus,
   MessageSquare,
   Plus,
@@ -94,7 +93,7 @@ import {
 import { getAdjacentImagePath, getVisibleImageSelectionPath, isImageCopyShortcut } from "./features/images/imageInteraction";
 import { getImageSearchResults } from "./features/images/imageSearch";
 import { ALL_MATERIAL_SETS_ID } from "./features/materialSets/materialSetsRepository";
-import { createPart, emptyPartDraft, tagsFromInput, updatePart } from "./features/parts/partFactory";
+import { createPart, emptyPartDraft, updatePart } from "./features/parts/partFactory";
 import { getPartSearchResults, markPartUsed } from "./features/parts/partSearch";
 import { sampleParts } from "./features/parts/sampleParts";
 import { HighlightedText } from "./features/search/queryHighlight";
@@ -136,6 +135,12 @@ type AppDiagnostics = {
   appMetaError: string | null;
 };
 const BROWSE_PAGE_SIZE = 100;
+const COPY_FEEDBACK_MS = 1000;
+
+const getDefaultDuplicateTargetCommentSetId = (
+  commentSets: CommentSet[],
+  selectedCommentSetId: string
+): string => commentSets.find((commentSet) => commentSet.id !== selectedCommentSetId)?.id ?? DEFAULT_COMMENT_SET_ID;
 
 const getImageParentFolderDisplayName = (image: ImageAsset): string => {
   if (image.parentFolderName === AGENT_ARTIFACT_FOLDER_NAME) {
@@ -224,6 +229,13 @@ const draftFromPart = (part: Part): PartDraft => ({
   category: part.category,
   tags: part.tags,
   body: part.body
+});
+
+const normalizePartDraftForSave = (draft: PartDraft): PartDraft => ({
+  title: draft.title,
+  category: "",
+  tags: [],
+  body: draft.body
 });
 
 const draftFromComment = (comment: CommentItem): CommentDraft => ({
@@ -470,15 +482,18 @@ function App() {
   const [commentSetDraftName, setCommentSetDraftName] = useState("");
   const [isEditingCommentSet, setIsEditingCommentSet] = useState(false);
   const [duplicateTargetCommentSetId, setDuplicateTargetCommentSetId] = useState(DEFAULT_COMMENT_SET_ID);
+  const [isCommentDuplicateMode, setIsCommentDuplicateMode] = useState(false);
   const [selectedCommentId, setSelectedCommentId] = useState<string | null>(null);
   const [commentDraft, setCommentDraft] = useState<CommentDraft>(emptyCommentDraft);
   const [isEditingComment, setIsEditingComment] = useState(false);
+  const [editingCommentId, setEditingCommentId] = useState<string | null>(null);
   const [draft, setDraft] = useState<PartDraft>(emptyPartDraft);
-  const [tagInput, setTagInput] = useState("");
+  const [editingPartId, setEditingPartId] = useState<string | null>(null);
   const [, setStatus] = useState("準備完了");
   const [isEditing, setIsEditing] = useState(false);
   const [isCopyingImage, setIsCopyingImage] = useState(false);
   const [isCopyingDocxImageId, setIsCopyingDocxImageId] = useState<string | null>(null);
+  const [copiedActionId, setCopiedActionId] = useState<string | null>(null);
   const [isOpeningDocument, setIsOpeningDocument] = useState(false);
   const [isReloadingImages, setIsReloadingImages] = useState(false);
   const [isReloadingDocuments, setIsReloadingDocuments] = useState(false);
@@ -519,6 +534,7 @@ function App() {
   const [appDiagnosticsError, setAppDiagnosticsError] = useState("");
   const [isAppDiagnosticsRunning, setIsAppDiagnosticsRunning] = useState(false);
   const isCopyingImageRef = useRef(false);
+  const copiedActionTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const isReloadingImagesRef = useRef(false);
   const isReloadingDocumentsRef = useRef(false);
   const isAgentSendingRef = useRef(false);
@@ -528,6 +544,18 @@ function App() {
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const agentInputRef = useRef<HTMLTextAreaElement | null>(null);
   const aiAdapter = useMemo(() => createAiAdapterByKind(agentAdapterKind), [agentAdapterKind]);
+
+  const showCopiedAction = (actionId: string) => {
+    if (copiedActionTimerRef.current) {
+      clearTimeout(copiedActionTimerRef.current);
+    }
+
+    setCopiedActionId(actionId);
+    copiedActionTimerRef.current = setTimeout(() => {
+      setCopiedActionId(null);
+      copiedActionTimerRef.current = null;
+    }, COPY_FEEDBACK_MS);
+  };
 
   const selectedMaterialSet = useMemo(
     () => materialSets.find((materialSet) => materialSet.id === selectedMaterialSetId) ?? null,
@@ -544,6 +572,10 @@ function App() {
   const visibleComments = useMemo(
     () => comments.filter((comment) => comment.commentSetId === selectedCommentSetId),
     [comments, selectedCommentSetId]
+  );
+  const duplicateTargetCommentSets = useMemo(
+    () => commentSets.filter((commentSet) => commentSet.id !== selectedCommentSetId),
+    [commentSets, selectedCommentSetId]
   );
   const visibleImages = useMemo(
     () =>
@@ -606,10 +638,20 @@ function App() {
     () => visibleParts.find((part) => part.id === selectedId) ?? null,
     [selectedId, visibleParts]
   );
+  const editingPart = useMemo(
+    () => (editingPartId ? parts.find((part) => part.id === editingPartId) ?? null : null),
+    [editingPartId, parts]
+  );
+  const isCreatingPart = isEditing && editingPartId === null;
   const selectedComment = useMemo(
     () => visibleComments.find((comment) => comment.id === selectedCommentId) ?? null,
     [selectedCommentId, visibleComments]
   );
+  const editingComment = useMemo(
+    () => (editingCommentId ? comments.find((comment) => comment.id === editingCommentId) ?? null : null),
+    [comments, editingCommentId]
+  );
+  const isCreatingComment = isEditingComment && editingCommentId === null;
 
   const searchResults = useMemo(() => getPartSearchResults(visibleParts, query), [visibleParts, query]);
   const commentSearchResults = useMemo(
@@ -630,6 +672,18 @@ function App() {
         : getDocumentSearchResults(folderFilteredDocuments, query, documentTexts, assetSortMode),
     [assetSortMode, browseResultLimit, documentTexts, folderFilteredDocuments, isBrowseQuery, query]
   );
+
+  useEffect(() => {
+    if (!isCommentDuplicateMode) {
+      return;
+    }
+
+    if (duplicateTargetCommentSets.some((commentSet) => commentSet.id === duplicateTargetCommentSetId)) {
+      return;
+    }
+
+    setDuplicateTargetCommentSetId(getDefaultDuplicateTargetCommentSetId(commentSets, selectedCommentSetId));
+  }, [commentSets, duplicateTargetCommentSetId, duplicateTargetCommentSets, isCommentDuplicateMode, selectedCommentSetId]);
   const selectedImage = useMemo(
     () => visibleImages.find((image) => image.filePath === selectedImagePath) ?? null,
     [selectedImagePath, visibleImages]
@@ -838,6 +892,9 @@ function App() {
     setSelectedImageBrowseFolderPath(null);
     setSelectedDocumentBrowseFolderPath(null);
     setSelectedId(null);
+    setEditingPartId(null);
+    setIsEditing(false);
+    setDraft(emptyPartDraft());
     setStatus(nextMaterialSetId === ALL_MATERIAL_SETS_ID ? "すべての教材セット" : "教材セットを選択しました");
   };
 
@@ -876,7 +933,6 @@ function App() {
           setParts(storedParts);
           setSelectedId(storedParts[0].id);
           setDraft(draftFromPart(storedParts[0]));
-          setTagInput(storedParts[0].tags.join(", "));
           return;
         }
 
@@ -887,7 +943,6 @@ function App() {
         setParts(sampleParts);
         setSelectedId(sampleParts[0].id);
         setDraft(draftFromPart(sampleParts[0]));
-        setTagInput(sampleParts[0].tags.join(", "));
       } catch (error) {
         console.error("Failed to load parts.", error);
         setStatus("パーツの読み込みに失敗しました");
@@ -1037,11 +1092,14 @@ function App() {
       return;
     }
 
+    if (isCreatingPart) {
+      return;
+    }
+
     if (searchResults.length === 0) {
       if (selectedId !== null) {
         setSelectedId(null);
         setDraft(emptyPartDraft());
-        setTagInput("");
       }
       return;
     }
@@ -1052,8 +1110,7 @@ function App() {
 
     setSelectedId(searchResults[0].id);
     setDraft(draftFromPart(searchResults[0]));
-    setTagInput(searchResults[0].tags.join(", "));
-  }, [searchResults, searchTarget, selectedId]);
+  }, [isCreatingPart, searchResults, searchTarget, selectedId]);
 
   useEffect(() => {
     if (searchTarget !== "documents") {
@@ -1079,11 +1136,16 @@ function App() {
       return;
     }
 
+    if (isCreatingComment) {
+      return;
+    }
+
     if (commentSearchResults.length === 0) {
       if (selectedCommentId !== null) {
         setSelectedCommentId(null);
         setCommentDraft(emptyCommentDraft());
         setIsEditingComment(false);
+        setEditingCommentId(null);
       }
       return;
     }
@@ -1093,7 +1155,7 @@ function App() {
     }
 
     setSelectedCommentId(commentSearchResults[0].id);
-  }, [appMode, commentSearchResults, selectedCommentId]);
+  }, [appMode, commentSearchResults, isCreatingComment, selectedCommentId]);
 
   useEffect(() => {
     if (searchTarget !== "images") {
@@ -1211,6 +1273,15 @@ function App() {
     };
   }, []);
 
+  useEffect(
+    () => () => {
+      if (copiedActionTimerRef.current) {
+        clearTimeout(copiedActionTimerRef.current);
+      }
+    },
+    []
+  );
+
   const refreshParts = async (nextSelectedId?: string | null) => {
     const nextParts = await repository.list();
     setParts(nextParts);
@@ -1241,14 +1312,23 @@ function App() {
 
   const selectSearchResult = (part: Part) => {
     setSelectedId(part.id);
+    setEditingPartId(null);
     setDraft(draftFromPart(part));
-    setTagInput(part.tags.join(", "));
     setIsEditing(false);
     setStatus("選択中");
   };
 
   const selectComment = (comment: CommentItem) => {
     setSelectedCommentId(comment.id);
+    setEditingCommentId(null);
+    setCommentDraft(draftFromComment(comment));
+    setIsEditingComment(false);
+    setStatus("コメントを選択中");
+  };
+
+  const editComment = (comment: CommentItem) => {
+    setSelectedCommentId(comment.id);
+    setEditingCommentId(comment.id);
     setCommentDraft(draftFromComment(comment));
     setIsEditingComment(true);
     setStatus("コメントを編集中");
@@ -1402,17 +1482,49 @@ function App() {
 
   const startNewPart = () => {
     setSelectedId(null);
+    setEditingPartId(null);
     setDraft(emptyPartDraft());
-    setTagInput("");
     setIsEditing(true);
     setStatus("新規作成");
   };
 
+  const startEditSelectedPart = () => {
+    if (!selectedPart) {
+      return;
+    }
+
+    setEditingPartId(selectedPart.id);
+    setDraft(draftFromPart(selectedPart));
+    setIsEditing(true);
+    setStatus("編集中");
+  };
+
+  const closePartEditor = () => {
+    setIsEditing(false);
+    setEditingPartId(null);
+
+    if (selectedPart) {
+      setDraft(draftFromPart(selectedPart));
+    }
+  };
+
   const startNewComment = () => {
     setSelectedCommentId(null);
+    setEditingCommentId(null);
     setCommentDraft(emptyCommentDraft());
     setIsEditingComment(true);
     setStatus("新規コメント");
+  };
+
+  const closeCommentEditor = () => {
+    setIsEditingComment(false);
+    setEditingCommentId(null);
+
+    if (selectedComment) {
+      setCommentDraft(draftFromComment(selectedComment));
+    } else {
+      setCommentDraft(emptyCommentDraft());
+    }
   };
 
   const addMaterialFolder = async () => {
@@ -1553,48 +1665,64 @@ function App() {
   };
 
   const savePart = async () => {
-    const normalizedDraft = {
-      ...draft,
-      tags: tagsFromInput(tagInput)
-    };
-    const part = selectedPart ? updatePart(selectedPart, normalizedDraft) : createPart(normalizedDraft);
+    const normalizedDraft = normalizePartDraftForSave(draft);
+    const part = editingPartId
+      ? (editingPart ? updatePart(editingPart, normalizedDraft) : null)
+      : createPart(normalizedDraft);
 
-    await repository.save(part);
-    if (!isAllMaterialSetsSelected) {
-      await materialSetsRepository.addPart(selectedMaterialSetId, part.id);
-      await refreshMaterialSetLinks(selectedMaterialSetId);
-    }
-    await refreshParts(part.id);
-    setDraft(draftFromPart(part));
-    setTagInput(part.tags.join(", "));
-    setIsEditing(false);
-    setStatus("保存しました");
-  };
-
-  const deletePart = async () => {
-    if (!selectedPart) {
+    if (!part) {
+      setStatus("選択したパーツが見つかりません");
       return;
     }
 
-    await repository.delete(selectedPart.id);
-    await refreshParts(null);
-    setDraft(emptyPartDraft());
-    setTagInput("");
-    setIsEditing(false);
-    setStatus("削除しました");
+    try {
+      await repository.save(part);
+      if (!isAllMaterialSetsSelected) {
+        await materialSetsRepository.addPart(selectedMaterialSetId, part.id);
+        await refreshMaterialSetLinks(selectedMaterialSetId);
+      }
+      await refreshParts(part.id);
+      setDraft(draftFromPart(part));
+      setEditingPartId(null);
+      setIsEditing(false);
+      setStatus("保存しました");
+    } catch (error) {
+      console.error("Failed to save part.", error);
+      setStatus("保存に失敗しました");
+    }
   };
 
-  const copyPartBody = async () => {
-    try {
-      await clipboardAdapter.writeText(draft.body);
+  const deletePart = async () => {
+    if (!editingPart) {
+      return;
+    }
 
-      if (selectedPart) {
-        const usedPart = markPartUsed(selectedPart);
+    try {
+      await repository.delete(editingPart.id);
+      await refreshParts(null);
+      setDraft(emptyPartDraft());
+      setEditingPartId(null);
+      setIsEditing(false);
+      setStatus("削除しました");
+    } catch (error) {
+      console.error("Failed to delete part.", error);
+      setStatus("削除に失敗しました");
+    }
+  };
+
+  const copyPartBody = async (partToCopy?: Part) => {
+    try {
+      const partToMarkUsed = partToCopy ?? selectedPart;
+      await clipboardAdapter.writeText(partToCopy?.body ?? draft.body);
+
+      if (partToMarkUsed) {
+        const usedPart = markPartUsed(partToMarkUsed);
         await repository.save(usedPart);
-        await refreshParts(usedPart.id);
+        await refreshParts();
       }
 
       setStatus("本文をコピーしました");
+      showCopiedAction(partToCopy ? `part:${partToCopy.id}` : "part-preview");
     } catch (error) {
       console.error("Failed to copy part body.", error);
       setStatus("コピーに失敗しました");
@@ -1690,6 +1818,7 @@ function App() {
       await refreshCommentSets(DEFAULT_COMMENT_SET_ID);
       await refreshComments(null);
       setCommentDraft(emptyCommentDraft());
+      setEditingCommentId(null);
       setIsEditingComment(false);
       setStatus("コメントセットを削除しました");
     } catch (error) {
@@ -1707,16 +1836,18 @@ function App() {
     }
 
     const savedAt = new Date().toISOString();
-    const comment: CommentItem = selectedComment
-      ? {
-          ...selectedComment,
-          title: getCommentTitleFromBody(normalizedBody),
-          body: commentDraft.body,
-          category: "",
-          tags: [],
-          isFavorite: commentDraft.isFavorite,
-          updatedAt: savedAt
-        }
+    const comment: CommentItem | null = editingCommentId
+      ? editingComment
+        ? {
+            ...editingComment,
+            title: getCommentTitleFromBody(normalizedBody),
+            body: commentDraft.body,
+            category: "",
+            tags: [],
+            isFavorite: commentDraft.isFavorite,
+            updatedAt: savedAt
+          }
+        : null
       : {
           id: createCommentId(),
           commentSetId: selectedCommentSetId,
@@ -1730,10 +1861,16 @@ function App() {
           lastUsedAt: null
         };
 
+    if (!comment) {
+      setStatus("選択したコメントが見つかりません");
+      return;
+    }
+
     try {
       await commentsRepository.save(comment);
       await refreshComments(comment.id);
       setCommentDraft(draftFromComment(comment));
+      setEditingCommentId(null);
       setIsEditingComment(false);
       setStatus("コメントを保存しました");
     } catch (error) {
@@ -1743,14 +1880,15 @@ function App() {
   };
 
   const deleteComment = async () => {
-    if (!selectedComment) {
+    if (!editingComment) {
       return;
     }
 
     try {
-      await commentsRepository.delete(selectedComment.id);
+      await commentsRepository.delete(editingComment.id);
       await refreshComments(null);
       setCommentDraft(emptyCommentDraft());
+      setEditingCommentId(null);
       setIsEditingComment(false);
       setStatus("コメントを削除しました");
     } catch (error) {
@@ -1769,6 +1907,7 @@ function App() {
       await commentsRepository.markCopied(comment.id);
       await refreshComments(comment.id);
       setStatus("コメントをコピーしました");
+      showCopiedAction(`comment:${comment.id}`);
     } catch (error) {
       console.error("Failed to copy comment body.", error);
       setStatus("コメントのコピーに失敗しました");
@@ -1776,7 +1915,10 @@ function App() {
   };
 
   const duplicateCommentToSet = async (comment: CommentItem) => {
-    if (duplicateTargetCommentSetId === comment.commentSetId) {
+    if (
+      duplicateTargetCommentSetId === comment.commentSetId ||
+      !commentSets.some((commentSet) => commentSet.id === duplicateTargetCommentSetId)
+    ) {
       return;
     }
 
@@ -1800,6 +1942,14 @@ function App() {
     }
   };
 
+  const setCommentDuplicateMode = (isEnabled: boolean) => {
+    if (isEnabled) {
+      setDuplicateTargetCommentSetId(getDefaultDuplicateTargetCommentSetId(commentSets, selectedCommentSetId));
+    }
+
+    setIsCommentDuplicateMode(isEnabled);
+  };
+
   const copyImage = async (image: ImageAsset) => {
     if (isCopyingImageRef.current) {
       return;
@@ -1812,6 +1962,7 @@ function App() {
     try {
       await imageRepository.copyImageToClipboard(image.filePath);
       setStatus("画像をコピーしました");
+      showCopiedAction("image-preview");
     } catch (error) {
       console.error("Failed to copy image.", error);
       setStatus("画像のコピーに失敗しました");
@@ -1842,6 +1993,7 @@ function App() {
       await clipboardAdapter.writeText(textToCopy);
       setStatus(isDocxDocument(document) && matchingText?.status === "ready" ? "docx本文をコピーしました" : "文書パスをコピーしました");
       setDocumentError("");
+      showCopiedAction("document-preview");
     } catch (error) {
       console.error("Failed to copy document reference.", error);
       setDocumentError("コピーに失敗しました");
@@ -1861,6 +2013,7 @@ function App() {
     try {
       await documentRepository.copyDocxImageToClipboard(selectedDocument.filePath, image.mediaPath);
       setStatus("docx内画像をコピーしました");
+      showCopiedAction(`docx-image:${image.id}`);
     } catch (error) {
       console.error("Failed to copy docx image.", error);
       setDocxImageError("docx内画像コピーに失敗しました");
@@ -2395,9 +2548,9 @@ function App() {
           />
           <IconButton
             disabled={!selectedImage || isCopyingImage}
-            icon={<Copy size={14} />}
+            icon={copiedActionId === "image-preview" ? <Check size={14} /> : <Copy size={14} />}
             iconOnly
-            label={isCopyingImage ? "コピー中" : "コピー"}
+            label={isCopyingImage ? "コピー中" : copiedActionId === "image-preview" ? "コピーしました" : "コピー"}
             onClick={copySelectedImage}
             variant="primary"
           />
@@ -2417,9 +2570,9 @@ function App() {
           />
           <IconButton
             disabled={!selectedDocument}
-            icon={<Copy size={14} />}
+            icon={copiedActionId === "document-preview" ? <Check size={14} /> : <Copy size={14} />}
             iconOnly
-            label="コピー"
+            label={copiedActionId === "document-preview" ? "コピーしました" : "コピー"}
             onClick={() => {
               if (selectedDocument) {
                 void copyDocumentReference(selectedDocument);
@@ -2436,7 +2589,13 @@ function App() {
           />
         </>
       ) : (
-        <IconButton icon={<Copy size={14} />} label="本文をコピー" onClick={copyPartBody} variant="primary" />
+        <IconButton
+          icon={copiedActionId === "part-preview" ? <Check size={14} /> : <Copy size={14} />}
+          iconOnly
+          label={copiedActionId === "part-preview" ? "コピーしました" : "本文をコピー"}
+          onClick={() => void copyPartBody()}
+          variant="primary"
+        />
       )}
       <button
         aria-controls="preview-body"
@@ -2447,7 +2606,7 @@ function App() {
         title={isPreviewCollapsed ? "プレビューを開く" : "プレビューを閉じる"}
         type="button"
       >
-        {isPreviewCollapsed ? <ChevronRight size={14} aria-hidden="true" /> : <ChevronDown size={14} aria-hidden="true" />}
+        {isPreviewCollapsed ? <ChevronLeft size={14} aria-hidden="true" /> : <ChevronDown size={14} aria-hidden="true" />}
       </button>
     </>
   );
@@ -2631,19 +2790,16 @@ function App() {
           comments={commentSearchResults}
           commentSetDraftName={commentSetDraftName}
           commentSets={commentSets}
+          copiedActionId={copiedActionId}
           draft={commentDraft}
           duplicateTargetCommentSetId={duplicateTargetCommentSetId}
+          duplicateTargetCommentSets={duplicateTargetCommentSets}
           emptyMessage="このコメントセットにコメントはありません"
+          isDuplicateMode={isCommentDuplicateMode}
           isEditing={isEditingComment}
           isEditingCommentSet={isEditingCommentSet}
-          onCancel={() => {
-            setIsEditingComment(false);
-            if (selectedComment) {
-              setCommentDraft(draftFromComment(selectedComment));
-            } else {
-              setCommentDraft(emptyCommentDraft());
-            }
-          }}
+          canDeleteComment={Boolean(editingComment)}
+          onCancel={closeCommentEditor}
           onCancelCommentSet={() => {
             setCommentSetDraftId(null);
             setCommentSetDraftName("");
@@ -2661,7 +2817,9 @@ function App() {
           onDuplicate={(comment) => {
             void duplicateCommentToSet(comment);
           }}
+          onDuplicateModeChange={setCommentDuplicateMode}
           onDraftChange={setCommentDraft}
+          onEdit={editComment}
           onNew={startNewComment}
           onQueryChange={setCommentQuery}
           onSave={() => {
@@ -2674,6 +2832,7 @@ function App() {
           onSelectedCommentSetChange={(commentSetId) => {
             setSelectedCommentSetId(commentSetId);
             setSelectedCommentId(null);
+            setEditingCommentId(null);
             setCommentDraft(emptyCommentDraft());
             setIsEditingComment(false);
           }}
@@ -2780,7 +2939,7 @@ function App() {
               onChange={(event) => setQuery(event.target.value)}
               placeholder={
                 searchTarget === "parts"
-                  ? "タイトル、カテゴリ、タグ、本文"
+                  ? "タイトル、本文"
                   : searchTarget === "documents"
                     ? "ファイル名、フォルダ、拡張子、更新日、docx本文"
                     : "ファイル名、フォルダ、拡張子"
@@ -2826,7 +2985,7 @@ function App() {
               </div>
             ) : null}
             {searchTarget === "parts" ? (
-              <IconButton icon={<FilePlus2 size={14} />} label="新規" onClick={startNewPart} />
+              <IconButton icon={<Plus size={14} />} iconOnly label="パーツ追加" onClick={startNewPart} />
             ) : searchTarget === "documents" ? (
               <>
                 <IconButton
@@ -2905,28 +3064,43 @@ function App() {
         ) : null}
         <div className="resultList">
           {searchTarget === "parts"
-            ? searchResults.map((part) => (
-                <button
-                  aria-label={`候補: ${part.title}`}
-                  className={`resultRow ${part.id === selectedId ? "selected" : ""}`}
-                  key={part.id}
-                  onClick={() => selectSearchResult(part)}
-                  type="button"
-                >
-                  <span className="resultMain">
-                    <strong>
-                      {part.isFavorite ? <span className="resultFavorite" aria-hidden="true">★ </span> : null}
-                      <HighlightedText text={part.title} query={query} />
-                    </strong>
-                    <span>
-                      <HighlightedText text={part.category || "未分類"} query={query} />
-                    </span>
-                  </span>
-                  <span className="resultTags">
-                    <HighlightedText text={part.tags.join(", ") || "タグなし"} query={query} />
-                  </span>
-                </button>
-              ))
+            ? searchResults.map((part) => {
+                const copyActionId = `part:${part.id}`;
+                const isCopied = copiedActionId === copyActionId;
+
+                return (
+                  <div
+                    className={`resultRow partResultRow ${part.id === selectedId ? "selected" : ""}`}
+                    key={part.id}
+                  >
+                    <IconButton
+                      className="partResultCopy"
+                      icon={isCopied ? <Check size={14} /> : <Copy size={14} />}
+                      iconOnly
+                      label={isCopied ? "コピーしました" : `本文をコピー: ${part.title}`}
+                      onClick={() => {
+                        void copyPartBody(part);
+                      }}
+                    />
+                    <button
+                      aria-label={`候補: ${part.title}`}
+                      className="partResultSelect"
+                      onClick={() => selectSearchResult(part)}
+                      type="button"
+                    >
+                      <span className="resultMain">
+                        <strong>
+                          {part.isFavorite ? <span className="resultFavorite" aria-hidden="true">★ </span> : null}
+                          <HighlightedText text={part.title} query={query} />
+                        </strong>
+                        <span>
+                          <HighlightedText text={part.body} query={query} />
+                        </span>
+                      </span>
+                    </button>
+                  </div>
+                );
+              })
             : searchTarget === "documents"
               ? documentSearchResults.map((document) => (
                   <button
@@ -3123,10 +3297,13 @@ function App() {
                                   <span>{image.fileName}</span>
                                   <IconButton
                                     disabled={isCopyingDocxImageId !== null}
-                                    icon={<Copy size={14} />}
+                                    icon={copiedActionId === `docx-image:${image.id}` ? <Check size={14} /> : <Copy size={14} />}
+                                    iconOnly
                                     label={
                                       isCopyingDocxImageId === image.id
                                         ? "画像コピー中"
+                                        : copiedActionId === `docx-image:${image.id}`
+                                          ? "コピーしました"
                                         : `画像をコピー: ${image.fileName}`
                                     }
                                     onClick={() => {
@@ -3156,14 +3333,6 @@ function App() {
                     <h3>
                       <HighlightedText text={draft.title || "パーツ未選択"} query={query} />
                     </h3>
-                    <div className="metadataLine">
-                      <span>
-                        <HighlightedText text={draft.category || "未分類"} query={query} />
-                      </span>
-                      <span>
-                        <HighlightedText text={draft.tags.length ? draft.tags.join(", ") : "タグなし"} query={query} />
-                      </span>
-                    </div>
                   </div>
                   <div className="previewActions">
                     <button
@@ -3179,8 +3348,9 @@ function App() {
                     <IconButton
                       disabled={!selectedPart}
                       icon={<Edit3 size={14} />}
+                      iconOnly
                       label="編集"
-                      onClick={() => setIsEditing(true)}
+                      onClick={startEditSelectedPart}
                     />
                   </div>
                 </div>
@@ -3198,17 +3368,6 @@ function App() {
                       onChange={(event) => setDraft((current) => ({ ...current, title: event.target.value }))}
                     />
                   </label>
-                  <label>
-                    カテゴリ
-                    <input
-                      value={draft.category}
-                      onChange={(event) => setDraft((current) => ({ ...current, category: event.target.value }))}
-                    />
-                  </label>
-                  <label>
-                    タグ
-                    <input value={tagInput} onChange={(event) => setTagInput(event.target.value)} />
-                  </label>
                   <label className="wide">
                     本文
                     <textarea
@@ -3219,15 +3378,16 @@ function App() {
                   </label>
                 </div>
                 <div className="buttonRow compact">
-                  <IconButton icon={<Save size={14} />} label="保存" onClick={savePart} variant="primary" />
+                  <IconButton icon={<Save size={14} />} iconOnly label="保存" onClick={savePart} variant="primary" />
                   <IconButton
-                    disabled={!selectedPart}
+                    disabled={isCreatingPart || !editingPart}
                     icon={<Trash2 size={14} />}
+                    iconOnly
                     label="削除"
                     onClick={deletePart}
                     variant="danger"
                   />
-                  <IconButton icon={<X size={14} />} label="閉じる" onClick={() => setIsEditing(false)} />
+                  <IconButton icon={<X size={14} />} iconOnly label="閉じる" onClick={closePartEditor} />
                 </div>
               </div>
             )}

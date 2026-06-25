@@ -1,4 +1,4 @@
-import { Copy, FilePlus2, Plus, Save, Search, Trash2, X } from "lucide-react";
+import { Check, Copy, CornerDownRight, Edit3, FilePlus2, Plus, Save, Search, Trash2, X } from "lucide-react";
 import { IconButton } from "../../components/IconButton";
 import { HighlightedText } from "../search/queryHighlight";
 import { DEFAULT_COMMENT_SET_ID, type CommentDraft, type CommentItem, type CommentSet } from "./commentTypes";
@@ -9,9 +9,13 @@ type CommentsPanelProps = {
   commentSets: CommentSet[];
   draft: CommentDraft;
   emptyMessage: string;
+  copiedActionId: string | null;
   duplicateTargetCommentSetId: string;
+  duplicateTargetCommentSets: CommentSet[];
+  isDuplicateMode: boolean;
   isEditing: boolean;
   isEditingCommentSet: boolean;
+  canDeleteComment: boolean;
   query: string;
   selectedCommentId: string | null;
   selectedCommentSetId: string;
@@ -22,6 +26,8 @@ type CommentsPanelProps = {
   onDeleteCommentSet: () => void;
   onDuplicate: (comment: CommentItem) => void;
   onDraftChange: (draft: CommentDraft) => void;
+  onDuplicateModeChange: (isEnabled: boolean) => void;
+  onEdit: (comment: CommentItem) => void;
   onNew: () => void;
   onQueryChange: (query: string) => void;
   onSave: () => void;
@@ -50,9 +56,13 @@ export const CommentsPanel = ({
   commentSets,
   draft,
   emptyMessage,
+  copiedActionId,
   duplicateTargetCommentSetId,
+  duplicateTargetCommentSets,
+  isDuplicateMode,
   isEditing,
   isEditingCommentSet,
+  canDeleteComment,
   query,
   selectedCommentId,
   selectedCommentSetId,
@@ -63,6 +73,8 @@ export const CommentsPanel = ({
   onDeleteCommentSet,
   onDuplicate,
   onDraftChange,
+  onDuplicateModeChange,
+  onEdit,
   onNew,
   onQueryChange,
   onSave,
@@ -75,6 +87,7 @@ export const CommentsPanel = ({
   onDuplicateTargetCommentSetChange
 }: CommentsPanelProps) => {
   const canDeleteSelectedCommentSet = selectedCommentSetId !== DEFAULT_COMMENT_SET_ID;
+  const hasDuplicateTarget = duplicateTargetCommentSets.length > 0;
 
   return (
   <section className="section commentPanel" aria-label="コメント検索">
@@ -104,6 +117,14 @@ export const CommentsPanel = ({
           label="コメントセット削除"
           onClick={onDeleteCommentSet}
           variant="danger"
+        />
+        <IconButton
+          aria-pressed={isDuplicateMode}
+          className={isDuplicateMode ? "active" : ""}
+          icon={<CornerDownRight size={14} />}
+          iconOnly
+          label="コメント複製モード"
+          onClick={() => onDuplicateModeChange(!isDuplicateMode)}
         />
       </div>
     </div>
@@ -139,54 +160,79 @@ export const CommentsPanel = ({
       <IconButton icon={<Plus size={14} />} iconOnly label="新規コメント" onClick={onNew} />
     </div>
 
-    <label className="duplicateTargetLabel">
-      複製先
-      <select
-        aria-label="コメント複製先"
-        value={duplicateTargetCommentSetId}
-        onChange={(event) => onDuplicateTargetCommentSetChange(event.target.value)}
-      >
-        {commentSets.map((commentSet) => (
-          <option key={commentSet.id} value={commentSet.id}>
-            {commentSet.name}
-          </option>
-        ))}
-      </select>
-    </label>
+    {isDuplicateMode ? (
+      <div className="duplicateModeRow">
+        {hasDuplicateTarget ? (
+          <label className="duplicateTargetLabel">
+            複製先
+            <select
+              aria-label="コメント複製先"
+              value={duplicateTargetCommentSetId}
+              onChange={(event) => onDuplicateTargetCommentSetChange(event.target.value)}
+            >
+              {duplicateTargetCommentSets.map((commentSet) => (
+                <option key={commentSet.id} value={commentSet.id}>
+                  {commentSet.name}
+                </option>
+              ))}
+            </select>
+          </label>
+        ) : (
+          <p className="emptyText duplicateTargetEmpty">複製先がありません</p>
+        )}
+        <IconButton icon={<X size={14} />} iconOnly label="複製モード終了" onClick={() => onDuplicateModeChange(false)} />
+      </div>
+    ) : null}
 
     <div className="commentList">
-      {comments.map((comment, index) => (
-        <div className={`commentRow ${comment.id === selectedCommentId ? "selected" : ""}`} key={comment.id}>
-          <span className="commentIndex">{index + 1}</span>
-          <IconButton
-            disabled={comment.body.trim().length === 0}
-            icon={<Copy size={14} />}
-            iconOnly
-            label={`コメントをコピー: ${getCommentPreview(comment)}`}
-            onClick={() => onCopy(comment)}
-          />
-          <IconButton
-            disabled={duplicateTargetCommentSetId === comment.commentSetId}
-            icon={<FilePlus2 size={14} />}
-            iconOnly
-            label={`コメントを複製: ${getCommentPreview(comment)}`}
-            onClick={() => onDuplicate(comment)}
-          />
-          <button
-            aria-label={`コメント: ${getCommentPreview(comment)}`}
-            className="commentRowBody"
-            onClick={() => onSelect(comment)}
-            type="button"
+      {comments.map((comment, index) => {
+        const copyActionId = `comment:${comment.id}`;
+        const isCopied = copiedActionId === copyActionId;
+
+        return (
+          <div
+            className={`commentRow ${isDuplicateMode ? "duplicateMode" : ""} ${comment.id === selectedCommentId ? "selected" : ""}`}
+            key={comment.id}
           >
-            <span className="commentRowMain">
-              <strong>
-                <HighlightedText text={getCommentPreview(comment)} query={query} />
-              </strong>
-              {comment.isFavorite ? <span className="commentFavorite">★</span> : null}
-            </span>
-          </button>
-        </div>
-      ))}
+            <span className="commentIndex">{index + 1}</span>
+            <IconButton
+              disabled={comment.body.trim().length === 0}
+              icon={isCopied ? <Check size={14} /> : <Copy size={14} />}
+              iconOnly
+              label={isCopied ? "コピーしました" : `コメントをコピー: ${getCommentPreview(comment)}`}
+              onClick={() => onCopy(comment)}
+            />
+            {isDuplicateMode ? (
+              <IconButton
+                disabled={!hasDuplicateTarget || duplicateTargetCommentSetId === comment.commentSetId}
+                icon={<CornerDownRight size={14} />}
+                iconOnly
+                label="このコメントを複製"
+                onClick={() => onDuplicate(comment)}
+              />
+            ) : null}
+            <button
+              aria-label={`コメント: ${getCommentPreview(comment)}`}
+              className="commentRowBody"
+              onClick={() => onSelect(comment)}
+              type="button"
+            >
+              <span className="commentRowMain">
+                <strong>
+                  <HighlightedText text={getCommentPreview(comment)} query={query} />
+                </strong>
+                {comment.isFavorite ? <span className="commentFavorite">★</span> : null}
+              </span>
+            </button>
+            <IconButton
+              icon={<Edit3 size={14} />}
+              iconOnly
+              label="コメントを編集"
+              onClick={() => onEdit(comment)}
+            />
+          </div>
+        );
+      })}
       {comments.length === 0 ? <p className="emptyText">{emptyMessage}</p> : null}
     </div>
 
@@ -215,15 +261,16 @@ export const CommentsPanel = ({
           </div>
         </div>
         <div className="buttonRow compact">
-          <IconButton icon={<Save size={14} />} label="コメントを保存" onClick={onSave} variant="primary" />
+          <IconButton icon={<Save size={14} />} iconOnly label="コメントを保存" onClick={onSave} variant="primary" />
           <IconButton
-            disabled={!selectedCommentId}
+            disabled={!canDeleteComment}
             icon={<Trash2 size={14} />}
+            iconOnly
             label="コメントを削除"
             onClick={onDelete}
             variant="danger"
           />
-          <IconButton icon={<X size={14} />} label="キャンセル" onClick={onCancel} />
+          <IconButton icon={<X size={14} />} iconOnly label="キャンセル" onClick={onCancel} />
         </div>
       </div>
     ) : null}

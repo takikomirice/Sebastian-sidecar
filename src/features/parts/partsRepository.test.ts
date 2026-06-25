@@ -96,7 +96,7 @@ describe("partsRepository", () => {
     await expect(repository.list()).resolves.toEqual([]);
   });
 
-  it("searches title, category, tags, and body using the same matching logic as partSearch", async () => {
+  it("searches title and body using the same matching logic as partSearch", async () => {
     const repository = createLocalStoragePartsRepository(createMemoryStorage());
     await repository.save(samplePart({ title: "Period opener" }));
     await repository.save(
@@ -123,8 +123,8 @@ describe("partsRepository", () => {
     );
 
     await expect(repository.search("PEriod")).resolves.toMatchObject([{ id: "part-1" }]);
-    await expect(repository.search("発問")).resolves.toMatchObject([{ id: "part-3" }]);
-    await expect(repository.search("地理")).resolves.toMatchObject([{ id: "part-2" }]);
+    await expect(repository.search("発問")).resolves.toEqual([]);
+    await expect(repository.search("地理")).resolves.toEqual([]);
     await expect(repository.search("時代")).resolves.toMatchObject([{ id: "part-1" }]);
     await expect(repository.search("not-found")).resolves.toEqual([]);
   });

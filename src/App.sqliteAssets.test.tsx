@@ -370,7 +370,10 @@ describe("App SQLite asset loading", () => {
     expect(docxImageList).toBeInstanceOf(HTMLElement);
     expect(docxImageList).not.toBe(docxBodyPreview);
 
-    fireEvent.click(screen.getByRole("button", { name: "画像をコピー: image1.png" }));
+    const copyImageButton = screen.getByRole("button", { name: "画像をコピー: image1.png" });
+    expect(copyImageButton).toHaveClass("iconOnlyButton");
+    expect(copyImageButton).not.toHaveTextContent("画像をコピー");
+    fireEvent.click(copyImageButton);
 
     await waitFor(() =>
       expect(invoke).toHaveBeenCalledWith("copy_docx_image_to_clipboard", {
@@ -378,6 +381,7 @@ describe("App SQLite asset loading", () => {
         mediaPath: "word/media/image1.png"
       })
     );
+    expect(screen.getByRole("button", { name: "コピーしました" })).toBeInTheDocument();
   });
 
   it("keeps the external-app document preview for PDF selections", async () => {
@@ -1303,7 +1307,7 @@ describe("App SQLite asset loading", () => {
     expect(screen.getByRole("combobox", { name: "検索対象" })).toHaveValue("parts");
 
     fireEvent.keyDown(searchPanel, { key: "ArrowRight" });
-    fireEvent.click(screen.getByRole("button", { name: "新規" }));
+    fireEvent.click(screen.getByRole("button", { name: "パーツ追加" }));
     const partBody = screen.getByRole("textbox", { name: "本文" });
     partBody.focus();
     fireEvent.keyDown(partBody, { key: "ArrowRight" });

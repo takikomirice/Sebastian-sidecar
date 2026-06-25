@@ -25,7 +25,7 @@ export const matchesPartQuery = (part: Part, query: string): boolean => {
     return true;
   }
 
-  const searchableText = [part.title, part.category, part.body, ...part.tags].join(" ");
+  const searchableText = [part.title, part.body].join(" ");
   return matchesAllQueryTerms(searchableText, query);
 };
 

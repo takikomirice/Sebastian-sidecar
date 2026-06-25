@@ -100,7 +100,8 @@ describe("createSqlitePartsRepository", () => {
     );
 
     await expect(repository.search("PEriod")).resolves.toMatchObject([{ id: "part-1" }]);
-    await expect(repository.search("地理")).resolves.toMatchObject([{ id: "part-2" }]);
+    await expect(repository.search("地理")).resolves.toEqual([]);
+    await expect(repository.search("扇状地")).resolves.toMatchObject([{ id: "part-2" }]);
     await expect(repository.search("not-found")).resolves.toEqual([]);
   });
 });

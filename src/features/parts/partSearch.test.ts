@@ -23,12 +23,12 @@ describe("partSearch", () => {
     expect(matchesPartQuery(samplePart({ title: "Period opener" }), "period")).toBe(true);
   });
 
-  it("matches a category", () => {
-    expect(matchesPartQuery(samplePart({ category: "まとめ" }), "まとめ")).toBe(true);
+  it("does not match a category", () => {
+    expect(matchesPartQuery(samplePart({ category: "まとめ" }), "まとめ")).toBe(false);
   });
 
-  it("matches a tag", () => {
-    expect(matchesPartQuery(samplePart({ tags: ["World History"] }), "world")).toBe(true);
+  it("does not match a tag", () => {
+    expect(matchesPartQuery(samplePart({ tags: ["World History"] }), "world")).toBe(false);
   });
 
   it("matches a body", () => {
@@ -43,7 +43,7 @@ describe("partSearch", () => {
     expect(matchesPartQuery(samplePart(), "地理")).toBe(false);
   });
 
-  it("matches all query terms across title, category, body, and tags", () => {
+  it("matches all query terms across title and body", () => {
     const part = samplePart({
       title: "細胞の導入",
       category: "確認問題",
@@ -51,8 +51,8 @@ describe("partSearch", () => {
       body: "観察結果をもとに考える。"
     });
 
-    expect(matchesPartQuery(part, "細胞 分裂 観察")).toBe(true);
-    expect(matchesPartQuery(part, "細胞 分裂 地理")).toBe(false);
+    expect(matchesPartQuery(part, "細胞 観察")).toBe(true);
+    expect(matchesPartQuery(part, "細胞 分裂")).toBe(false);
   });
 
   it("sorts normal suggestions by last used first and updated time after unused parts", () => {

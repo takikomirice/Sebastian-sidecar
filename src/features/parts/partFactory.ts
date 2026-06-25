@@ -23,9 +23,3 @@ export const updatePart = (part: Part, draft: PartDraft, now = new Date()): Part
   ...draft,
   updatedAt: now.toISOString()
 });
-
-export const tagsFromInput = (value: string): string[] =>
-  value
-    .split(",")
-    .map((tag) => tag.trim())
-    .filter(Boolean);

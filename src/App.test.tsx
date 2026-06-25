@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import App from "./App";
 
@@ -170,8 +170,14 @@ describe("App", () => {
     expect(screen.queryByRole("button", { name: "本文をコピー" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "新規" })).not.toBeInTheDocument();
     expect(screen.getByText("教材フォルダを追加してください。")).toBeInTheDocument();
-
     expect(screen.queryAllByRole("button", { name: /候補:/ })).toHaveLength(0);
+
+    fireEvent.change(searchTargetSelect, { target: { value: "parts" } });
+    const addPartButton = await screen.findByRole("button", { name: "パーツ追加" });
+    expect(addPartButton).toHaveClass("iconOnlyButton");
+    expect(addPartButton.querySelector(".lucide-plus")).not.toBeNull();
+    expect(addPartButton.querySelector(".lucide-file-plus-2")).toBeNull();
+
     expect(screen.queryByRole("heading", { name: "パーツ検索" })).not.toBeInTheDocument();
     expect(screen.queryByRole("heading", { name: "パーツ候補" })).not.toBeInTheDocument();
     expect(screen.queryByRole("textbox", { name: "作成支援メモ" })).not.toBeInTheDocument();
@@ -196,6 +202,12 @@ describe("App", () => {
     expect(newCommentButton).toHaveClass("iconOnlyButton");
     expect(newCommentButton).toHaveAttribute("title", "新規コメント");
     expect(newCommentButton).not.toHaveTextContent("新規コメント");
+    const duplicateModeButton = screen.getByRole("button", { name: "コメント複製モード" });
+    expect(duplicateModeButton).toHaveClass("iconOnlyButton");
+    expect(duplicateModeButton).toHaveAttribute("aria-pressed", "false");
+    expect(duplicateModeButton).not.toHaveTextContent("コメント複製モード");
+    expect(screen.queryByRole("combobox", { name: "コメント複製先" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "複製モード終了" })).not.toBeInTheDocument();
     fireEvent.click(newCommentButton);
     fireEvent.change(screen.getByRole("textbox", { name: "コメント本文" }), {
       target: { value: "資料から読み取った根拠を使って説明できています。" }
@@ -203,6 +215,9 @@ describe("App", () => {
     const favoriteButton = screen.getByRole("button", { name: "お気に入りにする" });
     expect(favoriteButton).toHaveTextContent("☆");
     expect(favoriteButton).toHaveAttribute("aria-pressed", "false");
+    expect(screen.getByRole("button", { name: "コメントを保存" })).toHaveClass("iconOnlyButton");
+    expect(screen.getByRole("button", { name: "コメントを削除" })).toHaveClass("iconOnlyButton");
+    expect(screen.getByRole("button", { name: "キャンセル" })).toHaveClass("iconOnlyButton");
     fireEvent.click(favoriteButton);
     expect(screen.getByRole("button", { name: "お気に入りを解除" })).toHaveAttribute("aria-pressed", "true");
     fireEvent.click(screen.getByRole("button", { name: "コメントを保存" }));
@@ -212,6 +227,7 @@ describe("App", () => {
     ).toBeInTheDocument();
     expect(screen.getByText("資料から読み取った根拠を使って説明できています。")).toBeInTheDocument();
     expect(screen.getByText("★")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "このコメントを複製" })).not.toBeInTheDocument();
 
     fireEvent.change(screen.getByRole("textbox", { name: "コメント検索" }), { target: { value: "資料 根拠" } });
     const searchedComment = screen.getByRole("button", {
@@ -222,16 +238,27 @@ describe("App", () => {
       (element) => element.textContent
     );
     expect(highlightedTerms).toEqual(["資料", "根拠"]);
-    fireEvent.click(screen.getByRole("button", { name: "コメントをコピー: 資料から読み取った根拠を使って説明できています。" }));
+    const commentCopyButton = screen.getByRole("button", { name: "コメントをコピー: 資料から読み取った根拠を使って説明できています。" });
+    fireEvent.click(commentCopyButton);
     await waitFor(() =>
       expect(navigator.clipboard.writeText).toHaveBeenCalledWith("資料から読み取った根拠を使って説明できています。")
     );
+    expect(screen.getByRole("button", { name: "コピーしました" })).toBeInTheDocument();
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 1100));
+    });
+    expect(screen.getByRole("button", { name: "コメントをコピー: 資料から読み取った根拠を使って説明できています。" })).toBeInTheDocument();
 
     fireEvent.change(screen.getByRole("textbox", { name: "コメント検索" }), { target: { value: "not-found" } });
     expect(screen.queryByRole("button", { name: "コメント: 資料から読み取った根拠を使って説明できています。" })).not.toBeInTheDocument();
     fireEvent.change(screen.getByRole("textbox", { name: "コメント検索" }), { target: { value: "" } });
 
     fireEvent.click(screen.getByRole("button", { name: "コメント: 資料から読み取った根拠を使って説明できています。" }));
+    expect(screen.queryByRole("textbox", { name: "コメント本文" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "コメント: 資料から読み取った根拠を使って説明できています。" }).closest(".commentRow")).toHaveClass("selected");
+    const editCommentButton = screen.getByRole("button", { name: "コメントを編集" });
+    expect(editCommentButton).toHaveClass("iconOnlyButton");
+    fireEvent.click(editCommentButton);
     const editFavoriteButton = await screen.findByRole("button", { name: "お気に入りを解除" });
     expect(editFavoriteButton).toHaveTextContent("★");
     expect(editFavoriteButton).toHaveAttribute("aria-pressed", "true");
@@ -242,6 +269,7 @@ describe("App", () => {
     expect(await screen.findByRole("button", { name: "コメント: 根拠が明確です。" })).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "コメント: 根拠が明確です。" }));
+    fireEvent.click(screen.getByRole("button", { name: "コメントを編集" }));
     fireEvent.click(await screen.findByRole("button", { name: "コメントを削除" }));
 
     expect(await screen.findByText("このコメントセットにコメントはありません")).toBeInTheDocument();
@@ -260,6 +288,75 @@ describe("App", () => {
     expect(screen.getByRole("textbox", { name: "コメント本文" })).toHaveValue("   ");
     expect(screen.getByText("このコメントセットにコメントはありません")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "コメントをコピー: コメント本文なし" })).not.toBeInTheDocument();
+  });
+
+  it("creates consecutive comments without overwriting the selected comment", async () => {
+    render(<App />);
+    await waitForInitialAppLoad();
+
+    fireEvent.click(screen.getByRole("button", { name: "コメント" }));
+    fireEvent.click(screen.getByRole("button", { name: "新規コメント" }));
+    expect(screen.getByRole("textbox", { name: "コメント本文" })).toHaveValue("");
+    expect(screen.getByRole("button", { name: "コメントを削除" })).toBeDisabled();
+    fireEvent.change(screen.getByRole("textbox", { name: "コメント本文" }), { target: { value: "一件目のコメント" } });
+    fireEvent.click(screen.getByRole("button", { name: "コメントを保存" }));
+    expect(await screen.findByRole("button", { name: "コメント: 一件目のコメント" })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "新規コメント" }));
+    expect(screen.getByRole("textbox", { name: "コメント本文" })).toHaveValue("");
+    fireEvent.change(screen.getByRole("textbox", { name: "コメント本文" }), { target: { value: "二件目のコメント" } });
+    fireEvent.click(screen.getByRole("button", { name: "コメントを保存" }));
+
+    expect(await screen.findByRole("button", { name: "コメント: 二件目のコメント" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "コメント: 一件目のコメント" })).toBeInTheDocument();
+    const storedComments = JSON.parse(window.localStorage.getItem("sebastian.comments.v0") ?? "[]") as Array<{
+      body: string;
+      commentSetId: string;
+    }>;
+    expect(storedComments).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ body: "一件目のコメント", commentSetId: "comment-set-uncategorized" }),
+        expect.objectContaining({ body: "二件目のコメント", commentSetId: "comment-set-uncategorized" })
+      ])
+    );
+    expect(storedComments).toHaveLength(2);
+  });
+
+  it("keeps consecutive new comments in the selected comment set", async () => {
+    render(<App />);
+    await waitForInitialAppLoad();
+
+    fireEvent.click(screen.getByRole("button", { name: "コメント" }));
+    fireEvent.click(screen.getByRole("button", { name: "コメントセット追加" }));
+    fireEvent.change(await screen.findByRole("textbox", { name: "コメントセット名" }), {
+      target: { value: "レポート採点" }
+    });
+    fireEvent.click(screen.getByRole("button", { name: "コメントセット保存" }));
+    await waitFor(() => expect(screen.queryByRole("textbox", { name: "コメントセット名" })).not.toBeInTheDocument());
+    const reportSetId = (screen.getByRole("combobox", { name: "コメントセット" }) as HTMLSelectElement).value;
+
+    fireEvent.click(screen.getByRole("button", { name: "新規コメント" }));
+    fireEvent.change(screen.getByRole("textbox", { name: "コメント本文" }), { target: { value: "観点Aのコメント" } });
+    fireEvent.click(screen.getByRole("button", { name: "コメントを保存" }));
+    expect(await screen.findByRole("button", { name: "コメント: 観点Aのコメント" })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "新規コメント" }));
+    fireEvent.change(screen.getByRole("textbox", { name: "コメント本文" }), { target: { value: "観点Bのコメント" } });
+    fireEvent.click(screen.getByRole("button", { name: "コメントを保存" }));
+
+    expect(await screen.findByRole("button", { name: "コメント: 観点Bのコメント" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "コメント: 観点Aのコメント" })).toBeInTheDocument();
+
+    fireEvent.change(screen.getByRole("combobox", { name: "コメントセット" }), {
+      target: { value: "comment-set-uncategorized" }
+    });
+    expect(await screen.findByText("このコメントセットにコメントはありません")).toBeInTheDocument();
+
+    const storedComments = JSON.parse(window.localStorage.getItem("sebastian.comments.v0") ?? "[]") as Array<{
+      body: string;
+      commentSetId: string;
+    }>;
+    expect(storedComments.filter((comment) => comment.commentSetId === reportSetId)).toHaveLength(2);
   });
 
   it("organizes comments by comment set and duplicates comments independently across sets", async () => {
@@ -293,12 +390,40 @@ describe("App", () => {
     expect(await screen.findByRole("button", { name: "コメント: 全体で使うコメント" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "コメント: 観察結果に触れています。" })).not.toBeInTheDocument();
 
+    expect(screen.queryByRole("combobox", { name: "コメント複製先" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "このコメントを複製" })).not.toBeInTheDocument();
+    const duplicateModeButton = screen.getByRole("button", { name: "コメント複製モード" });
+    expect(duplicateModeButton).toHaveAttribute("aria-pressed", "false");
+    fireEvent.click(duplicateModeButton);
+    expect(duplicateModeButton).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByRole("button", { name: "複製モード終了" })).toHaveClass("iconOnlyButton");
+    expect(screen.getByRole("combobox", { name: "コメント複製先" })).toHaveValue(reportSetId);
+    const duplicateButton = screen.getByRole("button", { name: "このコメントを複製" });
+    expect(duplicateButton).toHaveClass("iconOnlyButton");
     fireEvent.change(screen.getByRole("combobox", { name: "コメント複製先" }), { target: { value: reportSetId } });
-    fireEvent.click(screen.getByRole("button", { name: "コメントを複製: 全体で使うコメント" }));
+    fireEvent.click(duplicateButton);
+    expect(screen.getByRole("button", { name: "コメント複製モード" })).toHaveAttribute("aria-pressed", "true");
 
     fireEvent.change(screen.getByRole("combobox", { name: "コメントセット" }), { target: { value: reportSetId } });
     expect(await screen.findByRole("button", { name: "コメント: 観察結果に触れています。" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "コメント: 全体で使うコメント" })).toBeInTheDocument();
+  });
+
+  it("shows duplicate mode without a destination when there is no other comment set", async () => {
+    render(<App />);
+    await waitForInitialAppLoad();
+
+    fireEvent.click(screen.getByRole("button", { name: "コメント" }));
+    fireEvent.click(screen.getByRole("button", { name: "新規コメント" }));
+    fireEvent.change(screen.getByRole("textbox", { name: "コメント本文" }), { target: { value: "単独セットのコメント" } });
+    fireEvent.click(screen.getByRole("button", { name: "コメントを保存" }));
+    expect(await screen.findByRole("button", { name: "コメント: 単独セットのコメント" })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "コメント複製モード" }));
+
+    expect(screen.getByText("複製先がありません")).toBeInTheDocument();
+    expect(screen.queryByRole("combobox", { name: "コメント複製先" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "このコメントを複製" })).toBeDisabled();
   });
 
   it("adds a document folder, lists PDF and docx documents, previews metadata, and opens the selected document", async () => {
@@ -347,6 +472,10 @@ describe("App", () => {
     expect(within(preview).getByText(".pdf")).toBeInTheDocument();
     expect(within(preview).getByText(new Date(samplePdfDocument.modifiedAt).toLocaleDateString("ja-JP"))).toBeInTheDocument();
     expect(within(preview).queryByText("C:\\Docs\\Biology")).not.toBeInTheDocument();
+
+    fireEvent.click(within(preview).getByRole("button", { name: "コピー" }));
+    await waitFor(() => expect(navigator.clipboard.writeText).toHaveBeenCalledWith("C:\\Docs\\Biology\\photosynthesis.pdf"));
+    expect(within(preview).getByRole("button", { name: "コピーしました" })).toBeInTheDocument();
 
     fireEvent.click(within(preview).getByRole("button", { name: "外部で開く" }));
 
@@ -1228,11 +1357,98 @@ describe("App", () => {
     fireEvent.click(screen.getByRole("button", { name: "編集" }));
 
     expect(screen.getByRole("textbox", { name: "タイトル" })).toBeInTheDocument();
-    expect(screen.getByRole("textbox", { name: "カテゴリ" })).toBeInTheDocument();
-    expect(screen.getByRole("textbox", { name: "タグ" })).toBeInTheDocument();
+    expect(screen.queryByRole("textbox", { name: "カテゴリ" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("textbox", { name: "タグ" })).not.toBeInTheDocument();
     expect(screen.getByRole("textbox", { name: "本文" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "保存" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "削除" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "保存" })).toHaveClass("iconOnlyButton");
+    expect(screen.getByRole("button", { name: "削除" })).toHaveClass("iconOnlyButton");
+    expect(screen.getByRole("button", { name: "閉じる" })).toHaveClass("iconOnlyButton");
+  });
+
+  it("creates consecutive parts without overwriting the selected part", async () => {
+    render(<App />);
+    await waitForInitialAppLoad();
+
+    await switchSearchTargetToParts();
+    const initialParts = JSON.parse(window.localStorage.getItem("sebastian.parts.v0") ?? "[]") as Array<{
+      id: string;
+      title: string;
+      body: string;
+    }>;
+
+    const partAddButton = screen.getByRole("button", { name: "パーツ追加" });
+    expect(partAddButton).toHaveAttribute("title", "パーツ追加");
+    expect(partAddButton).toHaveClass("iconOnlyButton");
+    expect(partAddButton).not.toHaveTextContent("パーツ追加");
+
+    fireEvent.click(partAddButton);
+    expect(screen.getByRole("textbox", { name: "タイトル" })).toHaveValue("");
+    expect(screen.getByRole("textbox", { name: "本文" })).toHaveValue("");
+    expect(screen.getByRole("button", { name: "削除" })).toBeDisabled();
+    fireEvent.change(screen.getByRole("textbox", { name: "タイトル" }), { target: { value: "一件目の追加パーツ" } });
+    fireEvent.change(screen.getByRole("textbox", { name: "本文" }), { target: { value: "一件目の本文" } });
+    fireEvent.click(screen.getByRole("button", { name: "保存" }));
+
+    await screen.findByRole("button", { name: "候補: 一件目の追加パーツ" });
+
+    fireEvent.click(screen.getByRole("button", { name: "パーツ追加" }));
+    expect(screen.getByRole("textbox", { name: "タイトル" })).toHaveValue("");
+    expect(screen.getByRole("textbox", { name: "本文" })).toHaveValue("");
+    fireEvent.change(screen.getByRole("textbox", { name: "タイトル" }), { target: { value: "二件目の追加パーツ" } });
+    fireEvent.change(screen.getByRole("textbox", { name: "本文" }), { target: { value: "二件目の本文" } });
+    fireEvent.click(screen.getByRole("button", { name: "保存" }));
+
+    await screen.findByRole("button", { name: "候補: 二件目の追加パーツ" });
+
+    const storedParts = JSON.parse(window.localStorage.getItem("sebastian.parts.v0") ?? "[]") as Array<{
+      id: string;
+      title: string;
+      category: string;
+      tags: string[];
+      body: string;
+    }>;
+    expect(storedParts).toHaveLength(initialParts.length + 2);
+    expect(storedParts).toEqual(expect.arrayContaining(initialParts.map((part) => expect.objectContaining(part))));
+    expect(storedParts).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ title: "一件目の追加パーツ", category: "", tags: [], body: "一件目の本文" }),
+        expect.objectContaining({ title: "二件目の追加パーツ", category: "", tags: [], body: "二件目の本文" })
+      ])
+    );
+  });
+
+  it("links multiple newly created parts to the selected material set", async () => {
+    render(<App />);
+    await waitForInitialAppLoad();
+
+    fireEvent.click(screen.getByRole("button", { name: "教材セット追加" }));
+    fireEvent.change(await screen.findByRole("textbox", { name: "教材セット名" }), { target: { value: "地理セット" } });
+    fireEvent.click(screen.getByRole("button", { name: "教材セット保存" }));
+    await waitFor(() => expect(screen.queryByRole("textbox", { name: "教材セット名" })).not.toBeInTheDocument());
+    const materialSetId = (screen.getByRole("combobox", { name: "教材セット" }) as HTMLSelectElement).value;
+
+    fireEvent.change(screen.getByRole("combobox", { name: "検索対象" }), { target: { value: "parts" } });
+    await screen.findByText("候補はありません。検索語を短くするか、教材セットを切り替えるか、新規作成してください。");
+    fireEvent.click(screen.getByRole("button", { name: "パーツ追加" }));
+    fireEvent.change(screen.getByRole("textbox", { name: "タイトル" }), { target: { value: "地形の問い" } });
+    fireEvent.change(screen.getByRole("textbox", { name: "本文" }), { target: { value: "地形図から特徴を読み取る。" } });
+    fireEvent.click(screen.getByRole("button", { name: "保存" }));
+    await screen.findByRole("button", { name: "候補: 地形の問い" });
+
+    fireEvent.click(screen.getByRole("button", { name: "パーツ追加" }));
+    fireEvent.change(screen.getByRole("textbox", { name: "タイトル" }), { target: { value: "気候の問い" } });
+    fireEvent.change(screen.getByRole("textbox", { name: "本文" }), { target: { value: "雨温図から地域差を説明する。" } });
+    fireEvent.click(screen.getByRole("button", { name: "保存" }));
+
+    expect(await screen.findByRole("button", { name: "候補: 気候の問い" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "候補: 地形の問い" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "候補: 導入の問い" })).not.toBeInTheDocument();
+
+    const materialSetPartLinks = JSON.parse(window.localStorage.getItem("sebastian.materialSetParts.v0") ?? "[]") as Array<{
+      materialSetId: string;
+      partId: string;
+    }>;
+    expect(materialSetPartLinks.filter((link) => link.materialSetId === materialSetId)).toHaveLength(2);
   });
 
   it("records usage history when copying the selected part body without changing updatedAt", async () => {
@@ -1240,16 +1456,24 @@ describe("App", () => {
     await waitForInitialAppLoad();
 
     await switchSearchTargetToParts();
+    const preview = getPreviewSection();
+    const previewCopyButton = within(preview).getByRole("button", { name: "本文をコピー" });
+    const previewEditButton = within(preview).getByRole("button", { name: "編集" });
+    expect(previewCopyButton).toHaveClass("iconOnlyButton");
+    expect(previewCopyButton).not.toHaveTextContent("本文をコピー");
+    expect(previewEditButton).toHaveClass("iconOnlyButton");
+    expect(previewEditButton).not.toHaveTextContent("編集");
     expect(
-      screen.getByText("この単元で扱う出来事は、当時の人々の生活にどのような変化をもたらしたのだろうか。")
+      within(preview).getByText("この単元で扱う出来事は、当時の人々の生活にどのような変化をもたらしたのだろうか。")
     ).not.toHaveClass("docxBodyPreview");
-    fireEvent.click(screen.getByRole("button", { name: "本文をコピー" }));
+    fireEvent.click(previewCopyButton);
 
     await waitFor(() =>
       expect(navigator.clipboard.writeText).toHaveBeenCalledWith(
         "この単元で扱う出来事は、当時の人々の生活にどのような変化をもたらしたのだろうか。"
       )
     );
+    expect(within(preview).getByRole("button", { name: "コピーしました" })).toBeInTheDocument();
     const storedParts = JSON.parse(window.localStorage.getItem("sebastian.parts.v0") ?? "[]");
     expect(storedParts).toEqual(
       expect.arrayContaining([
@@ -1261,6 +1485,54 @@ describe("App", () => {
         })
       ])
     );
+  });
+
+  it("copies a part body directly from the result list without selecting that part", async () => {
+    render(<App />);
+    await waitForInitialAppLoad();
+
+    await switchSearchTargetToParts();
+    expect(within(getPreviewSection()).getByRole("heading", { name: "導入の問い" })).toBeInTheDocument();
+
+    const copyButton = screen.getByRole("button", { name: "本文をコピー: 解答例の書き出し" });
+    const selectButton = screen.getByRole("button", { name: "候補: 解答例の書き出し" });
+    expect(selectButton).not.toContainElement(copyButton);
+    expect(copyButton.closest(".resultRow")).toBe(selectButton.closest(".resultRow"));
+
+    fireEvent.click(copyButton);
+
+    await waitFor(() =>
+      expect(navigator.clipboard.writeText).toHaveBeenCalledWith(
+        "解答例: まず資料から読み取れる事実を示し、そのうえで理由を説明する。"
+      )
+    );
+    expect(screen.getByRole("button", { name: "コピーしました" })).toBeInTheDocument();
+    expect(within(getPreviewSection()).getByRole("heading", { name: "導入の問い" })).toBeInTheDocument();
+
+    const storedParts = JSON.parse(window.localStorage.getItem("sebastian.parts.v0") ?? "[]");
+    expect(storedParts).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          id: "sample-answer-example",
+          lastUsedAt: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T/),
+          useCount: 1,
+          updatedAt: "2026-06-11T00:01:00.000Z"
+        })
+      ])
+    );
+  });
+
+  it("uses a left chevron for the collapsed preview open button", async () => {
+    render(<App />);
+    await waitForInitialAppLoad();
+
+    const closePreviewButton = screen.getByRole("button", { name: "プレビューを閉じる" });
+    fireEvent.click(closePreviewButton);
+
+    const openPreviewButton = screen.getByRole("button", { name: "プレビューを開く" });
+    expect(openPreviewButton).toHaveAttribute("aria-expanded", "false");
+    expect(openPreviewButton.querySelector(".lucide-chevron-left")).not.toBeNull();
+    expect(openPreviewButton.querySelector(".lucide-chevron-right")).toBeNull();
   });
 
   it("toggles the selected part as favorite from the preview", async () => {
@@ -1654,7 +1926,11 @@ describe("App", () => {
     });
 
     finishCopy();
-    await waitFor(() => expect(screen.getByRole("button", { name: "コピー" })).not.toBeDisabled());
+    await waitFor(() => expect(screen.getByRole("button", { name: "コピーしました" })).not.toBeDisabled());
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 1100));
+    });
+    expect(screen.getByRole("button", { name: "コピー" })).not.toBeDisabled();
   });
 
   it("keeps the image copy action available when the preview panel is collapsed", async () => {
@@ -1691,7 +1967,8 @@ describe("App", () => {
 
     expect(screen.queryByRole("img", { name: "photo-a.jpg" })).not.toBeInTheDocument();
     const expandButton = within(previewSection).getByRole("button", { name: "プレビューを開く" });
-    expect(expandButton.querySelector(".lucide-chevron-right")).not.toBeNull();
+    expect(expandButton.querySelector(".lucide-chevron-left")).not.toBeNull();
+    expect(expandButton.querySelector(".lucide-chevron-right")).toBeNull();
     expect(expandButton).not.toHaveTextContent("開く");
     expect(expandButton).not.toHaveTextContent("＜");
 
