@@ -12,6 +12,7 @@ export const createPart = (draft: PartDraft, now = new Date()): Part => {
 
   return {
     id: crypto.randomUUID(),
+    kind: "text",
     ...draft,
     createdAt: timestamp,
     updatedAt: timestamp

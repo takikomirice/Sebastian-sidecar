@@ -25,7 +25,8 @@ export const matchesPartQuery = (part: Part, query: string): boolean => {
     return true;
   }
 
-  const searchableText = [part.title, part.body].join(" ");
+  const kindText = part.kind === "docx" ? "docx Wordパーツ Word" : "text";
+  const searchableText = [part.title, part.body, kindText].join(" ");
   return matchesAllQueryTerms(searchableText, query);
 };
 

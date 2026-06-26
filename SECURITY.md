@@ -4,13 +4,15 @@
 
 | Version | Supported |
 | --- | --- |
-| 0.1.x | Yes |
+| 0.2.x | Yes |
+| 0.1.6 - 0.1.9 | Best effort |
+| 0.1.5 and earlier | No |
 
 ## Reporting a vulnerability
 
-このリポジトリは公開準備中です。脆弱性の詳細、シークレット、個人情報、学校や生徒に関する情報を public issue へ投稿しないでください。
+脆弱性の詳細、シークレット、個人情報、学校や生徒に関する情報を public issue へ投稿しないでください。
 
-公開後は GitHub Security Advisories を使った非公開報告を優先する想定です。それまでは、リポジトリ所有者へ非公開の連絡経路で報告してください。
+GitHub Security Advisories を使った非公開報告を優先してください。利用できない場合は、リポジトリ所有者へ非公開の連絡経路で報告してください。
 
 ## Scope
 

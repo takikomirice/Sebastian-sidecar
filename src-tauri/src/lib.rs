@@ -8,10 +8,11 @@ use std::{
     collections::hash_map::DefaultHasher,
     fs,
     hash::{Hash, Hasher},
-    io::Read,
+    io::{Read, Write},
     path::{Path, PathBuf},
-    process::Command,
-    time::UNIX_EPOCH,
+    process::{Command, ExitStatus, Stdio},
+    thread,
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use tauri::{AppHandle, Manager, PhysicalPosition, State};
 
@@ -68,10 +69,12 @@ struct DocxImageAsset {
 #[serde(rename_all = "camelCase")]
 struct PartDto {
     id: String,
+    kind: Option<String>,
     title: String,
     category: String,
     tags: Vec<String>,
     body: String,
+    file_path: Option<String>,
     created_at: String,
     updated_at: String,
     last_used_at: Option<String>,
@@ -85,13 +88,20 @@ impl TryFrom<PartDto> for PartRecord {
     fn try_from(value: PartDto) -> Result<Self, Self::Error> {
         let tags_json = serde_json::to_string(&value.tags)
             .map_err(|error| format!("パーツのタグを保存用JSONへ変換できませんでした: {error}"))?;
+        let kind = match value.kind.as_deref() {
+            Some("docx") => "docx",
+            _ => "text",
+        }
+        .to_string();
 
         Ok(Self {
             id: value.id,
+            kind,
             title: value.title,
             category: value.category,
             tags_json,
             body: value.body,
+            file_path: value.file_path,
             created_at: value.created_at,
             updated_at: value.updated_at,
             last_used_at: value.last_used_at,
@@ -110,10 +120,12 @@ impl From<PartRecord> for PartDto {
 
         Self {
             id: value.id,
+            kind: Some(value.kind),
             title: value.title,
             category: value.category,
             tags,
             body: value.body,
+            file_path: value.file_path,
             created_at: value.created_at,
             updated_at: value.updated_at,
             last_used_at: value.last_used_at,
@@ -296,9 +308,14 @@ fn artifacts_images_dir(app_data_dir: &Path) -> PathBuf {
     app_data_dir.join("artifacts").join("images")
 }
 
+fn office_parts_dir(app_data_dir: &Path) -> PathBuf {
+    app_data_dir.join("office-parts")
+}
+
 fn ensure_app_managed_directories(app_data_dir: &Path) -> Result<(), String> {
     for directory in [
         artifacts_images_dir(app_data_dir),
+        office_parts_dir(app_data_dir),
         app_data_dir.join("workspace").join("tmp"),
         app_data_dir.join("logs"),
     ] {
@@ -460,6 +477,70 @@ async fn open_document_file(file_path: String) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || open_document_file_blocking(file_path))
         .await
         .map_err(|error| format!("文書起動処理が中断されました: {error}"))?
+}
+
+#[tauri::command]
+fn create_office_part_file(app: AppHandle, part_id: String) -> Result<String, String> {
+    if !part_id
+        .chars()
+        .all(|character| character.is_ascii_alphanumeric() || character == '-' || character == '_')
+    {
+        return Err("パーツIDに使用できない文字が含まれています。".to_string());
+    }
+
+    let app_data_dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|error| format!("アプリデータディレクトリを取得できませんでした: {error}"))?;
+    let office_parts_dir = office_parts_dir(&app_data_dir);
+    fs::create_dir_all(&office_parts_dir)
+        .map_err(|error| format!("Officeパーツ保存先を作成できませんでした: {error}"))?;
+    let file_path = office_parts_dir.join(format!("{part_id}.docx"));
+
+    create_empty_docx_file(&file_path)?;
+
+    Ok(file_path.to_string_lossy().to_string())
+}
+
+#[tauri::command]
+async fn open_office_part_file(file_path: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || open_office_part_file_blocking(file_path))
+        .await
+        .map_err(|error| format!("Officeパーツ起動処理が中断されました: {error}"))?
+}
+
+#[tauri::command]
+async fn copy_office_part_content(file_path: String) -> Result<(), String> {
+    // Experimental Word COM copy implementation. The normal v0.2.0 UI does not call this command.
+    tauri::async_runtime::spawn_blocking(move || copy_office_part_content_blocking(file_path))
+        .await
+        .map_err(|error| format!("Officeパーツコピー処理が中断されました: {error}"))?
+}
+
+#[tauri::command]
+async fn extract_office_part_text(file_path: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || extract_office_part_text_blocking(file_path))
+        .await
+        .map_err(|error| format!("Officeパーツ本文抽出処理が中断されました: {error}"))?
+}
+
+#[tauri::command]
+fn delete_office_part_file(file_path: String) -> Result<(), String> {
+    let path = PathBuf::from(file_path);
+
+    if !path.exists() {
+        return Ok(());
+    }
+
+    if !path.is_file() {
+        return Err("Wordパーツファイルではありません。".to_string());
+    }
+
+    if !is_docx_file(&path) {
+        return Err("削除できるOfficeパーツはdocxのみです。".to_string());
+    }
+
+    fs::remove_file(&path).map_err(|error| format!("Wordパーツファイルを削除できませんでした: {error}"))
 }
 
 #[tauri::command]
@@ -1469,6 +1550,792 @@ fn open_document_file_blocking(file_path: String) -> Result<(), String> {
     open_document_file_with_launcher(&path, open_path_with_default_app)
 }
 
+fn open_office_part_file_blocking(file_path: String) -> Result<(), String> {
+    let path = PathBuf::from(&file_path);
+
+    if !path.is_file() {
+        return Err("Wordパーツファイルが見つかりません。".to_string());
+    }
+
+    if !is_docx_file(&path) {
+        return Err("対応していないOfficeパーツ形式です。".to_string());
+    }
+
+    open_path_with_default_app(&path).map_err(|error| format!("Wordパーツを開けませんでした: {error}"))
+}
+
+fn copy_office_part_content_blocking(file_path: String) -> Result<(), String> {
+    let path = PathBuf::from(&file_path);
+    validate_office_part_copy_path(&path)?;
+    copy_office_part_content_platform(&path)
+}
+
+fn validate_office_part_copy_path(path: &Path) -> Result<(), String> {
+    if !path.is_file() {
+        return Err("Wordパーツファイルが見つかりません。".to_string());
+    }
+
+    if !is_docx_file(path) {
+        return Err("コピーできるOfficeパーツはdocxのみです。".to_string());
+    }
+
+    Ok(())
+}
+
+fn extract_office_part_text_blocking(file_path: String) -> Result<String, String> {
+    let path = PathBuf::from(&file_path);
+    validate_office_part_copy_path(&path)?;
+    document_text::extract_docx_text(&path)
+}
+
+#[cfg(target_os = "windows")]
+fn copy_office_part_content_platform(path: &Path) -> Result<(), String> {
+    copy_office_part_content_with_runner(path, run_word_com_copy_script)
+}
+
+#[cfg(not(target_os = "windows"))]
+fn copy_office_part_content_platform(_path: &Path) -> Result<(), String> {
+    Err("この環境ではWord自動コピーに対応していません。".to_string())
+}
+
+#[cfg(target_os = "windows")]
+fn copy_office_part_content_with_runner<F>(path: &Path, runner: F) -> Result<(), String>
+where
+    F: FnOnce(&str) -> Result<(), String>,
+{
+    validate_office_part_copy_path(path)?;
+    let temp_path = create_temp_office_part_copy(path)?;
+    let script = build_word_com_copy_script(&temp_path);
+    let result = runner(&script);
+
+    if let Err(error) = fs::remove_file(&temp_path) {
+        eprintln!("Temporary Word part copy could not be deleted: {error}");
+    }
+
+    result
+}
+
+#[cfg(target_os = "windows")]
+fn create_temp_office_part_copy(path: &Path) -> Result<PathBuf, String> {
+    let suffix = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|error| format!("一時Wordパーツ名を作成できませんでした: {error}"))?
+        .as_nanos();
+    let temp_path = std::env::temp_dir().join(format!("sebastian-office-part-copy-{suffix}.docx"));
+
+    fs::copy(path, &temp_path)
+        .map_err(|error| format!("Wordパーツの一時コピーを作成できませんでした: {error}"))?;
+
+    Ok(temp_path)
+}
+
+fn powershell_single_quoted_string(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "''"))
+}
+
+fn build_word_com_copy_script(path: &Path) -> String {
+    let file_path = powershell_single_quoted_string(&path.to_string_lossy());
+
+    let template = r#"
+$ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+$word = $null
+$doc = $null
+Add-Type -TypeDefinition @"
+using System;
+using System.Collections.Generic;
+using System.ComponentModel;
+using System.Runtime.InteropServices;
+using System.Text;
+
+public static class ClipboardCloner
+{
+  private const uint GMEM_MOVEABLE = 0x0002;
+  private const uint CF_BITMAP = 2;
+  private const uint CF_DIB = 8;
+  private const uint CF_UNICODETEXT = 13;
+  private const uint CF_ENHMETAFILE = 14;
+  private const uint CF_DIBV5 = 17;
+  private const uint CF_OWNERDISPLAY = 0x0080;
+  private static readonly IntPtr HWND_MESSAGE = new IntPtr(-3);
+
+  private static readonly uint RichTextFormat = RegisterClipboardFormat("Rich Text Format");
+  private static readonly uint HtmlFormat = RegisterClipboardFormat("HTML Format");
+  private static readonly uint ObjectDescriptorFormat = RegisterClipboardFormat("Object Descriptor");
+  private static readonly uint LinkSourceDescriptorFormat = RegisterClipboardFormat("Link Source Descriptor");
+  private static readonly uint NativeFormat = RegisterClipboardFormat("Native");
+
+  [DllImport("user32.dll", SetLastError = true)]
+  private static extern bool OpenClipboard(IntPtr hWndNewOwner);
+
+  [DllImport("user32.dll", SetLastError = true)]
+  private static extern bool CloseClipboard();
+
+  [DllImport("user32.dll", SetLastError = true)]
+  private static extern uint EnumClipboardFormats(uint format);
+
+  [DllImport("user32.dll", SetLastError = true)]
+  private static extern IntPtr GetClipboardData(uint uFormat);
+
+  [DllImport("user32.dll", SetLastError = true)]
+  private static extern bool EmptyClipboard();
+
+  [DllImport("user32.dll", SetLastError = true)]
+  private static extern IntPtr SetClipboardData(uint uFormat, IntPtr hMem);
+
+  [DllImport("user32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+  private static extern int GetClipboardFormatName(uint format, StringBuilder lpszFormatName, int cchMaxCount);
+
+  [DllImport("user32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+  private static extern uint RegisterClipboardFormat(string lpszFormat);
+
+  [DllImport("ole32.dll", SetLastError = true)]
+  private static extern IntPtr OleDuplicateData(IntPtr hSrc, uint cfFormat, uint uiFlags);
+
+  [DllImport("gdi32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+  private static extern IntPtr CopyEnhMetaFile(IntPtr hemfSrc, string lpszFile);
+
+  [DllImport("gdi32.dll", SetLastError = true)]
+  private static extern bool DeleteEnhMetaFile(IntPtr hemf);
+
+  [DllImport("kernel32.dll", SetLastError = true)]
+  private static extern IntPtr GlobalFree(IntPtr hMem);
+
+  [DllImport("user32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+  private static extern IntPtr CreateWindowEx(
+    int dwExStyle,
+    string lpClassName,
+    string lpWindowName,
+    int dwStyle,
+    int x,
+    int y,
+    int nWidth,
+    int nHeight,
+    IntPtr hWndParent,
+    IntPtr hMenu,
+    IntPtr hInstance,
+    IntPtr lpParam);
+
+  [DllImport("user32.dll", SetLastError = true)]
+  private static extern bool DestroyWindow(IntPtr hWnd);
+
+  public static void CloneCurrentClipboardToOwnedClipboard()
+  {
+    List<DuplicateData> duplicates = new List<DuplicateData>();
+    using (ClipboardOwnerWindow owner = new ClipboardOwnerWindow())
+    {
+      if (owner.Handle == IntPtr.Zero)
+      {
+        throw new InvalidOperationException("Clipboard owner HWND could not be created.");
+      }
+
+      if (!OpenClipboard(owner.Handle))
+      {
+        ThrowWin32("OpenClipboard");
+      }
+
+      try
+      {
+        uint[] formats = EnumerateFormats();
+        Console.WriteLine("ClipboardCloner enumerated formats: count={0}", formats.Length);
+
+        for (int index = 0; index < formats.Length; index++)
+        {
+          uint format = formats[index];
+          string name = GetFormatName(format);
+          Console.WriteLine("Clipboard format: id={0}; name={1}", format, name);
+          IntPtr sourceHandle = GetClipboardData(format);
+          if (sourceHandle == IntPtr.Zero)
+          {
+            Console.WriteLine(
+              "Clipboard format result: id={0}; name={1}; duplicate=skip; method=skip; reason=GetClipboardData returned null; lastError={2}",
+              format,
+              name,
+              Marshal.GetLastWin32Error());
+            continue;
+          }
+
+          DuplicateData duplicate = TryDuplicate(format, name, sourceHandle);
+          if (duplicate != null)
+          {
+            duplicates.Add(duplicate);
+          }
+        }
+
+        if (duplicates.Count == 0)
+        {
+          throw new InvalidOperationException("Clipboard clone failed: no duplicable clipboard formats were found.");
+        }
+
+        if (!EmptyClipboard())
+        {
+          ThrowWin32("EmptyClipboard");
+        }
+
+        int setCount = 0;
+        bool hasSuccessCandidate = false;
+        List<string> setFormats = new List<string>();
+        for (int index = 0; index < duplicates.Count; index++)
+        {
+          DuplicateData duplicate = duplicates[index];
+          uint format = duplicate.Format;
+          if (SetClipboardData(format, duplicate.Handle) == IntPtr.Zero)
+          {
+            Console.WriteLine(
+              "Clipboard set result: id={0}; name={1}; set=failed; method={2}; lastError={3}",
+              format,
+              duplicate.Name,
+              duplicate.Method,
+              Marshal.GetLastWin32Error());
+            FreeDuplicate(duplicate);
+            continue;
+          }
+
+          duplicate.Handle = IntPtr.Zero;
+          setCount++;
+          if (IsSuccessCandidate(format))
+          {
+            hasSuccessCandidate = true;
+          }
+          setFormats.Add(String.Format("{0}:{1}", format, duplicate.Name));
+          Console.WriteLine(
+            "Clipboard set result: id={0}; name={1}; set=success; method={2}",
+            format,
+            duplicate.Name,
+            duplicate.Method);
+        }
+
+        bool success = setCount > 0 && hasSuccessCandidate;
+        Console.WriteLine("ClipboardCloner set formats: {0}", String.Join(", ", setFormats.ToArray()));
+        Console.WriteLine(
+          "ClipboardCloner success={0}; setCount={1}; usefulFormat={2}",
+          success,
+          setCount,
+          hasSuccessCandidate);
+
+        if (setCount == 0)
+        {
+          throw new InvalidOperationException("Clipboard clone failed: SetClipboardData did not accept any duplicated format.");
+        }
+
+        if (!hasSuccessCandidate)
+        {
+          throw new InvalidOperationException("Clipboard clone failed: no Rich Text Format, HTML Format, CF_UNICODETEXT, or CF_ENHMETAFILE data was set.");
+        }
+      }
+      finally
+      {
+        for (int index = 0; index < duplicates.Count; index++)
+        {
+          FreeDuplicate(duplicates[index]);
+        }
+        CloseClipboard();
+      }
+    }
+  }
+
+  private static uint[] EnumerateFormats()
+  {
+    List<uint> formats = new List<uint>();
+    uint format = 0;
+    while (true)
+    {
+      format = EnumClipboardFormats(format);
+      if (format == 0)
+      {
+        int lastError = Marshal.GetLastWin32Error();
+        if (lastError != 0)
+        {
+          Console.WriteLine("EnumClipboardFormats ended with lastError={0}", lastError);
+        }
+        break;
+      }
+      formats.Add(format);
+    }
+    return formats.ToArray();
+  }
+
+  private static DuplicateData TryDuplicate(uint format, string name, IntPtr sourceHandle)
+  {
+    if (format == CF_OWNERDISPLAY)
+    {
+      LogDuplicate(format, name, "skip", "skip", "CF_OWNERDISPLAY is owner-rendered");
+      return null;
+    }
+
+    if (format == CF_BITMAP)
+    {
+      LogDuplicate(format, name, "skip", "skip", "CF_BITMAP is not duplicated in this proof of concept");
+      return null;
+    }
+
+    if (format == CF_ENHMETAFILE)
+    {
+      IntPtr copiedMetafile = CopyEnhMetaFile(sourceHandle, null);
+      if (copiedMetafile == IntPtr.Zero)
+      {
+        LogDuplicate(format, name, "failed", "CopyEnhMetaFile", "lastError=" + Marshal.GetLastWin32Error());
+        return null;
+      }
+
+      LogDuplicate(format, name, "success", "CopyEnhMetaFile", "duplicated enhanced metafile");
+      return new DuplicateData(format, name, copiedMetafile, "CopyEnhMetaFile", true);
+    }
+
+    IntPtr duplicatedHandle = OleDuplicateData(sourceHandle, format, GMEM_MOVEABLE);
+    if (duplicatedHandle == IntPtr.Zero)
+    {
+      LogDuplicate(format, name, "failed", "OleDuplicateData", "lastError=" + Marshal.GetLastWin32Error());
+      return null;
+    }
+
+    LogDuplicate(format, name, "success", "OleDuplicateData", "duplicated movable global handle");
+    return new DuplicateData(format, name, duplicatedHandle, "OleDuplicateData", false);
+  }
+
+  private static bool IsSuccessCandidate(uint format)
+  {
+    return format == RichTextFormat ||
+      format == HtmlFormat ||
+      format == CF_UNICODETEXT ||
+      format == CF_ENHMETAFILE;
+  }
+
+  private static string GetFormatName(uint format)
+  {
+    if (format == RichTextFormat)
+    {
+      return "Rich Text Format";
+    }
+    if (format == HtmlFormat)
+    {
+      return "HTML Format";
+    }
+    if (format == ObjectDescriptorFormat)
+    {
+      return "Object Descriptor";
+    }
+    if (format == LinkSourceDescriptorFormat)
+    {
+      return "Link Source Descriptor";
+    }
+    if (format == NativeFormat)
+    {
+      return "Native";
+    }
+    if (format == CF_BITMAP)
+    {
+      return "CF_BITMAP";
+    }
+    if (format == CF_DIB)
+    {
+      return "CF_DIB";
+    }
+    if (format == CF_UNICODETEXT)
+    {
+      return "CF_UNICODETEXT";
+    }
+    if (format == CF_ENHMETAFILE)
+    {
+      return "CF_ENHMETAFILE";
+    }
+    if (format == CF_DIBV5)
+    {
+      return "CF_DIBV5";
+    }
+    if (format == CF_OWNERDISPLAY)
+    {
+      return "CF_OWNERDISPLAY";
+    }
+
+    StringBuilder name = new StringBuilder(256);
+    int length = GetClipboardFormatName(format, name, name.Capacity);
+    if (length > 0)
+    {
+      return name.ToString();
+    }
+
+    return "format-" + format;
+  }
+
+  private static void LogDuplicate(uint format, string name, string result, string method, string reason)
+  {
+    Console.WriteLine(
+      "Clipboard format result: id={0}; name={1}; duplicate={2}; method={3}; reason={4}",
+      format,
+      name,
+      result,
+      method,
+      reason);
+  }
+
+  private static void FreeDuplicate(DuplicateData duplicate)
+  {
+    if (duplicate == null || duplicate.Handle == IntPtr.Zero)
+    {
+      return;
+    }
+
+    if (duplicate.IsEnhancedMetafile)
+    {
+      DeleteEnhMetaFile(duplicate.Handle);
+    }
+    else
+    {
+      GlobalFree(duplicate.Handle);
+    }
+    duplicate.Handle = IntPtr.Zero;
+  }
+
+  private static void ThrowWin32(string operation)
+  {
+    int lastError = Marshal.GetLastWin32Error();
+    throw new InvalidOperationException(operation + " failed: " + new Win32Exception(lastError).Message + " (" + lastError + ")");
+  }
+
+  private sealed class DuplicateData
+  {
+    public readonly uint Format;
+    public readonly string Name;
+    public IntPtr Handle;
+    public readonly string Method;
+    public readonly bool IsEnhancedMetafile;
+
+    public DuplicateData(uint format, string name, IntPtr handle, string method, bool isEnhancedMetafile)
+    {
+      Format = format;
+      Name = name;
+      Handle = handle;
+      Method = method;
+      IsEnhancedMetafile = isEnhancedMetafile;
+    }
+  }
+
+  private sealed class ClipboardOwnerWindow : IDisposable
+  {
+    public IntPtr Handle { get; private set; }
+
+    public ClipboardOwnerWindow()
+    {
+      Handle = CreateWindowEx(
+        0,
+        "STATIC",
+        "Sebastian Clipboard Owner",
+        0,
+        0,
+        0,
+        0,
+        0,
+        HWND_MESSAGE,
+        IntPtr.Zero,
+        IntPtr.Zero,
+        IntPtr.Zero);
+      if (Handle == IntPtr.Zero)
+      {
+        ThrowWin32("CreateWindowEx");
+      }
+    }
+
+    public void Dispose()
+    {
+      if (Handle != IntPtr.Zero)
+      {
+        DestroyWindow(Handle);
+        Handle = IntPtr.Zero;
+      }
+    }
+  }
+}
+"@
+try {
+  try {
+    $word = New-Object -ComObject Word.Application
+  } catch {
+    throw ("Word COM作成失敗: {0}" -f $_.Exception.Message)
+  }
+  $word.Visible = $false
+  try {
+    $doc = $word.Documents.Open(__FILE_PATH__, $false, $true)
+  } catch {
+    throw ("Documents.Open失敗: {0}" -f $_.Exception.Message)
+  }
+  try {
+    $doc.Activate()
+    $word.Selection.WholeStory()
+    $word.Selection.Copy()
+    Write-Output "Word copy method: Selection.WholeStory/Selection.Copy"
+  } catch {
+    Write-Warning ("Selection.Copy failed; fallback to Content.Copy: {0}" -f $_.Exception.Message)
+    try {
+      $doc.Content.Copy()
+    } catch {
+      throw ("Content.Copy失敗: {0}" -f $_.Exception.Message)
+    }
+    Write-Output "Word copy method: Content.Copy fallback"
+  }
+  Start-Sleep -Milliseconds 200
+  [ClipboardCloner]::CloneCurrentClipboardToOwnedClipboard()
+} finally {
+  if ($null -ne $doc) {
+    try {
+      $doc.Close($false)
+    } catch {
+    }
+  }
+  if ($null -ne $word) {
+    try {
+      $word.Quit()
+    } catch {
+    }
+  }
+}
+"#;
+
+    template.replace("__FILE_PATH__", &file_path)
+}
+
+#[cfg(target_os = "windows")]
+fn word_com_powershell_args(script: &str) -> Vec<String> {
+    [
+        "-STA",
+        "-NoProfile",
+        "-NonInteractive",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-Command",
+        script,
+    ]
+    .into_iter()
+    .map(String::from)
+    .collect()
+}
+
+#[cfg(target_os = "windows")]
+fn run_word_com_copy_script(script: &str) -> Result<(), String> {
+    let args = word_com_powershell_args(script);
+    let mut command = windows_hidden_command("powershell");
+    command.args(args);
+    let output = run_command_with_timeout(command, word_com_copy_timeout())
+        .map_err(|error| format!("Word自動コピー用PowerShellを起動できませんでした: {error}"))?;
+    let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+
+    if !stdout.is_empty() {
+        eprintln!("Word auto-copy stdout:\n{stdout}");
+    }
+    if !stderr.is_empty() {
+        eprintln!("Word auto-copy stderr:\n{stderr}");
+    }
+
+    if !output.timed_out && output.status.is_some_and(|status| status.success()) {
+        return Ok(());
+    }
+
+    let status_text = output.status.map(|status| format!("終了コード: {status}"));
+    let detail =
+        word_com_copy_failure_detail(output.timed_out, status_text.as_deref(), &stdout, &stderr);
+
+    Err(format!("Word自動コピーに失敗しました: {detail}"))
+}
+
+#[cfg(target_os = "windows")]
+fn word_com_copy_timeout() -> Duration {
+    Duration::from_secs(20)
+}
+
+#[cfg(target_os = "windows")]
+fn word_com_copy_failure_detail(
+    timed_out: bool,
+    status: Option<&str>,
+    stdout: &str,
+    stderr: &str,
+) -> String {
+    let mut details = Vec::new();
+
+    if timed_out {
+        details.push(format!(
+            "PowerShell timed out after {} seconds",
+            word_com_copy_timeout().as_secs()
+        ));
+    }
+
+    if let Some(status) = status {
+        if !status.trim().is_empty() {
+            details.push(status.trim().to_string());
+        }
+    }
+
+    if !stdout.trim().is_empty() {
+        details.push(format!("stdout: {}", stdout.trim()));
+    }
+
+    if !stderr.trim().is_empty() {
+        details.push(format!("stderr: {}", stderr.trim()));
+    }
+
+    if details.is_empty() {
+        "PowerShell failed without stdout/stderr diagnostics".to_string()
+    } else {
+        details.join("\n")
+    }
+}
+
+#[cfg(target_os = "windows")]
+struct TimedCommandOutput {
+    status: Option<ExitStatus>,
+    stdout: Vec<u8>,
+    stderr: Vec<u8>,
+    timed_out: bool,
+}
+
+#[cfg(target_os = "windows")]
+fn run_command_with_timeout(
+    mut command: Command,
+    timeout: Duration,
+) -> Result<TimedCommandOutput, std::io::Error> {
+    let mut child = command
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::Other, "missing child stdout"))?;
+    let stderr = child
+        .stderr
+        .take()
+        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::Other, "missing child stderr"))?;
+    let stdout_handle = read_child_pipe(stdout);
+    let stderr_handle = read_child_pipe(stderr);
+    let started_at = Instant::now();
+
+    loop {
+        if let Some(status) = child.try_wait()? {
+            return Ok(TimedCommandOutput {
+                status: Some(status),
+                stdout: join_child_pipe(stdout_handle),
+                stderr: join_child_pipe(stderr_handle),
+                timed_out: false,
+            });
+        }
+
+        if started_at.elapsed() >= timeout {
+            let _ = child.kill();
+            let status = child.wait().ok();
+
+            return Ok(TimedCommandOutput {
+                status,
+                stdout: join_child_pipe(stdout_handle),
+                stderr: join_child_pipe(stderr_handle),
+                timed_out: true,
+            });
+        }
+
+        thread::sleep(Duration::from_millis(50));
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn read_child_pipe<R>(mut reader: R) -> thread::JoinHandle<Vec<u8>>
+where
+    R: Read + Send + 'static,
+{
+    thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let _ = reader.read_to_end(&mut bytes);
+        bytes
+    })
+}
+
+#[cfg(target_os = "windows")]
+fn join_child_pipe(handle: thread::JoinHandle<Vec<u8>>) -> Vec<u8> {
+    handle.join().unwrap_or_default()
+}
+
+fn create_empty_docx_file(path: &Path) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|error| format!("Wordパーツ保存先を作成できませんでした: {error}"))?;
+    }
+
+    let file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+        .map_err(|error| format!("Wordパーツファイルを作成できませんでした: {error}"))?;
+    let mut archive = zip::ZipWriter::new(file);
+    let options = zip::write::SimpleFileOptions::default();
+
+    archive
+        .start_file("[Content_Types].xml", options)
+        .map_err(|error| format!("docx content typesを作成できませんでした: {error}"))?;
+    archive
+        .write_all(
+            br#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+  <Default Extension="xml" ContentType="application/xml"/>
+  <Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>
+</Types>"#,
+        )
+        .map_err(|error| format!("docx content typesを書き込めませんでした: {error}"))?;
+
+    archive
+        .add_directory("_rels/", options)
+        .map_err(|error| format!("docx relsディレクトリを作成できませんでした: {error}"))?;
+    archive
+        .start_file("_rels/.rels", options)
+        .map_err(|error| format!("docx relsを作成できませんでした: {error}"))?;
+    archive
+        .write_all(
+            br#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>
+</Relationships>"#,
+        )
+        .map_err(|error| format!("docx relsを書き込めませんでした: {error}"))?;
+
+    archive
+        .add_directory("word/", options)
+        .map_err(|error| format!("docx wordディレクトリを作成できませんでした: {error}"))?;
+    archive
+        .start_file("word/document.xml", options)
+        .map_err(|error| format!("docx document.xmlを作成できませんでした: {error}"))?;
+    archive
+        .write_all(
+            br#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:body>
+    <w:p/>
+    <w:sectPr>
+      <w:pgSz w:w="11906" w:h="16838"/>
+      <w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="708" w:footer="708" w:gutter="0"/>
+    </w:sectPr>
+  </w:body>
+</w:document>"#,
+        )
+        .map_err(|error| format!("docx document.xmlを書き込めませんでした: {error}"))?;
+
+    archive
+        .add_directory("word/_rels/", options)
+        .map_err(|error| format!("docx document relsディレクトリを作成できませんでした: {error}"))?;
+    archive
+        .start_file("word/_rels/document.xml.rels", options)
+        .map_err(|error| format!("docx document relsを作成できませんでした: {error}"))?;
+    archive
+        .write_all(
+            br#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"/>"#,
+        )
+        .map_err(|error| format!("docx document relsを書き込めませんでした: {error}"))?;
+
+    archive
+        .finish()
+        .map_err(|error| format!("docxファイルを完了できませんでした: {error}"))?;
+
+    Ok(())
+}
+
 fn open_document_file_with_launcher<F>(path: &Path, launcher: F) -> Result<(), String>
 where
     F: FnOnce(&Path) -> Result<(), String>,
@@ -1621,6 +2488,11 @@ pub fn run() {
             list_docx_images,
             copy_docx_image_to_clipboard,
             open_document_file,
+            create_office_part_file,
+            open_office_part_file,
+            copy_office_part_content,
+            extract_office_part_text,
+            delete_office_part_file,
             codex_agent_turn,
             codex_agent_diagnostics,
             get_app_diagnostics,
@@ -1790,6 +2662,48 @@ mod tests {
     }
 
     #[test]
+    fn create_empty_docx_file_writes_minimal_word_document_entries() {
+        let path = test_document_path("docx");
+
+        create_empty_docx_file(&path).expect("empty docx should be created");
+
+        let file = fs::File::open(&path).expect("empty docx should be readable");
+        let mut archive = zip::ZipArchive::new(file).expect("empty docx should be a zip");
+        let names = (0..archive.len())
+            .map(|index| archive.by_index(index).expect("entry should exist").name().to_string())
+            .collect::<Vec<_>>();
+
+        assert!(names.contains(&"[Content_Types].xml".to_string()));
+        assert!(names.contains(&"_rels/.rels".to_string()));
+        assert!(names.contains(&"word/document.xml".to_string()));
+        assert!(names.contains(&"word/_rels/document.xml.rels".to_string()));
+
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn delete_office_part_file_treats_missing_docx_as_already_deleted() {
+        let path = test_document_path("docx");
+
+        delete_office_part_file(path.to_string_lossy().to_string())
+            .expect("missing docx should be treated as already deleted");
+    }
+
+    #[test]
+    fn delete_office_part_file_rejects_existing_non_docx_file() {
+        let path = test_document_path("txt");
+        fs::write(&path, b"plain text").expect("unsupported office part should be saved");
+
+        let error = delete_office_part_file(path.to_string_lossy().to_string())
+            .expect_err("existing non-docx should not delete");
+        let still_exists = path.is_file();
+        let _ = fs::remove_file(&path);
+
+        assert!(error.contains("削除できるOfficeパーツはdocxのみです"));
+        assert!(still_exists);
+    }
+
+    #[test]
     fn document_extension_detection_accepts_pdf_and_docx_only() {
         assert!(is_document_file(Path::new("lesson.pdf")));
         assert!(is_document_file(Path::new("lesson.DOCX")));
@@ -1830,6 +2744,197 @@ mod tests {
 
         assert!(error.contains("文書を開けませんでした"));
         assert!(error.contains("blocked"));
+    }
+
+    #[test]
+    fn validate_office_part_copy_path_reports_missing_file() {
+        let path = test_document_path("docx");
+
+        let error =
+            validate_office_part_copy_path(&path).expect_err("missing Word part should not copy");
+
+        assert!(error.contains("Wordパーツファイルが見つかりません"));
+    }
+
+    #[test]
+    fn validate_office_part_copy_path_reports_non_docx_file() {
+        let path = test_document_path("txt");
+        fs::write(&path, b"plain text").expect("test non-docx part should be saved");
+
+        let error =
+            validate_office_part_copy_path(&path).expect_err("non-docx Word part should not copy");
+        let _ = fs::remove_file(&path);
+
+        assert!(error.contains("コピーできるOfficeパーツはdocxのみです"));
+    }
+
+    #[test]
+    fn word_com_copy_script_escapes_single_quotes_in_file_path() {
+        let path = Path::new("C:\\Sebastian\\office-parts\\teacher's-copy.docx");
+
+        let script = build_word_com_copy_script(path);
+
+        assert!(script.contains("$word = New-Object -ComObject Word.Application"));
+        assert!(script.contains("$word.Visible = $false"));
+        assert!(script.contains("$doc = $word.Documents.Open('C:\\Sebastian\\office-parts\\teacher''s-copy.docx', $false, $true)"));
+        assert!(script.contains("Add-Type -TypeDefinition @\""));
+        assert!(script.contains("public static class ClipboardCloner"));
+        assert!(script.contains("private sealed class ClipboardOwnerWindow : IDisposable"));
+        assert!(script.contains("CreateWindowEx("));
+        assert!(script.contains("DestroyWindow(Handle)"));
+        assert!(script.contains("$doc.Activate()"));
+        assert!(script.contains("$word.Selection.WholeStory()"));
+        assert!(script.contains("$word.Selection.Copy()"));
+        assert!(script.contains("Selection.Copy failed; fallback to Content.Copy"));
+        assert!(script.contains("$doc.Content.Copy()"));
+        assert!(script.contains("[ClipboardCloner]::CloneCurrentClipboardToOwnedClipboard()"));
+        assert!(script.contains("Word COM作成失敗"));
+        assert!(script.contains("Documents.Open失敗"));
+        assert!(script.contains("Content.Copy失敗"));
+        assert!(script.contains("$doc.Close($false)"));
+        assert!(script.contains("$word.Quit()"));
+        assert!(!script.contains("$word.DisplayAlerts"));
+        assert!(!script.contains("System.Windows.Forms.Clipboard"));
+        assert!(!script.contains("GetDataObject"));
+        assert!(!script.contains("SetDataObject"));
+        assert!(!script.contains("OleFlushClipboard"));
+    }
+
+    #[test]
+    fn word_com_copy_script_clones_clipboard_before_closing_word() {
+        let path = Path::new("C:\\Sebastian\\office-parts\\copy.docx");
+
+        let script = build_word_com_copy_script(path);
+
+        let word_create_index = script
+            .find("$word = New-Object -ComObject Word.Application")
+            .expect("script should create Word COM");
+        let selection_copy_index = script
+            .find("$word.Selection.Copy()")
+            .expect("script should copy through Word selection");
+        let clone_index = script
+            .find("[ClipboardCloner]::CloneCurrentClipboardToOwnedClipboard()")
+            .expect("script should clone clipboard data before Word closes");
+        let close_index = script
+            .find("$doc.Close($false)")
+            .expect("script should close the document");
+        let quit_index = script
+            .find("$word.Quit()")
+            .expect("script should quit Word");
+
+        assert!(word_create_index < selection_copy_index);
+        assert!(selection_copy_index < clone_index);
+        assert!(clone_index < close_index);
+        assert!(clone_index < quit_index);
+        assert!(script.contains("Start-Sleep -Milliseconds 200"));
+        assert!(script.contains("HWND_MESSAGE"));
+        assert!(script.contains("\"STATIC\""));
+        assert!(script.contains("OpenClipboard(owner.Handle)"));
+        assert!(script.contains("EnumClipboardFormats"));
+        assert!(script.contains("GetClipboardData(format)"));
+        assert!(script.contains("OleDuplicateData(sourceHandle, format, GMEM_MOVEABLE)"));
+        assert!(script.contains("CopyEnhMetaFile(sourceHandle, null)"));
+        assert!(script.contains("EmptyClipboard()"));
+        assert!(script.contains("SetClipboardData(format, duplicate.Handle)"));
+        assert!(script.contains("RegisterClipboardFormat(\"Rich Text Format\")"));
+        assert!(script.contains("RegisterClipboardFormat(\"HTML Format\")"));
+        assert!(script.contains("CF_UNICODETEXT"));
+        assert!(script.contains("CF_ENHMETAFILE"));
+        assert!(script.contains("Clipboard format: id="));
+        assert!(script.contains("duplicate={2}; method={3}; reason={4}"));
+        assert!(script.contains("\"success\", \"OleDuplicateData\""));
+        assert!(script.contains("\"success\", \"CopyEnhMetaFile\""));
+        assert!(script.contains("set=success"));
+        assert!(script.contains("ClipboardCloner success={0}; setCount={1}; usefulFormat={2}"));
+        assert!(!script.contains("System.Windows.Forms.Clipboard"));
+        assert!(!script.contains("OleFlushClipboard"));
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn word_com_copy_uses_sta_powershell_for_clipboard_api() {
+        let args = word_com_powershell_args("Write-Output 'copy'");
+
+        assert!(args.iter().any(|arg| arg == "-STA"));
+        assert_eq!(args.last().map(String::as_str), Some("Write-Output 'copy'"));
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn word_com_copy_timeout_is_short_enough_for_ui_fallback() {
+        assert_eq!(word_com_copy_timeout(), std::time::Duration::from_secs(20));
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn word_com_copy_failure_detail_includes_stdout_and_stderr() {
+        let detail = word_com_copy_failure_detail(
+            false,
+            Some("終了コード: exit code: 1"),
+            "stdout clipboard diagnostics",
+            "stderr clipboard diagnostics",
+        );
+
+        assert!(detail.contains("終了コード: exit code: 1"));
+        assert!(detail.contains("stdout: stdout clipboard diagnostics"));
+        assert!(detail.contains("stderr: stderr clipboard diagnostics"));
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn word_com_copy_failure_detail_reports_timeout() {
+        let detail = word_com_copy_failure_detail(true, None, "", "");
+
+        assert!(detail.contains("PowerShell timed out after 20 seconds"));
+    }
+
+    #[test]
+    fn extract_office_part_text_reads_docx_body_text() {
+        let path = test_document_path("docx");
+        write_test_docx_entries(
+            &path,
+            &[(
+                "word/document.xml",
+                r#"<?xml version="1.0" encoding="UTF-8"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:body>
+    <w:p><w:r><w:t>Wordパーツ本文</w:t></w:r></w:p>
+    <w:p><w:r><w:t>表の文字</w:t></w:r></w:p>
+  </w:body>
+</w:document>"#
+                    .as_bytes(),
+            )],
+        );
+
+        let text = extract_office_part_text_blocking(path.to_string_lossy().to_string())
+            .expect("Word part text should extract");
+        let _ = fs::remove_file(path);
+
+        assert_eq!(text, "Wordパーツ本文\n表の文字");
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn copy_office_part_content_with_runner_invokes_word_com_script_runner() {
+        let path = test_document_path("docx");
+        create_empty_docx_file(&path).expect("test Word part should be created");
+        let mut captured_script = String::new();
+
+        copy_office_part_content_with_runner(&path, |script| {
+            captured_script = script.to_string();
+            Ok(())
+        })
+        .expect("Word part copy runner should be invoked");
+        let _ = fs::remove_file(&path);
+
+        assert!(captured_script.contains("$word.Selection.Copy()"));
+        assert!(
+            captured_script.contains("[ClipboardCloner]::CloneCurrentClipboardToOwnedClipboard()")
+        );
+        assert!(captured_script.contains("sebastian-office-part-copy-"));
+        assert!(
+            !captured_script.contains(&powershell_single_quoted_string(&path.to_string_lossy()))
+        );
     }
 
     #[cfg(target_os = "windows")]
@@ -1989,10 +3094,12 @@ mod sqlite_repository_tests {
     fn sample_part(id: &str) -> PartRecord {
         PartRecord {
             id: id.to_string(),
+            kind: "text".to_string(),
             title: "導入の問い".to_string(),
             category: "問い".to_string(),
             tags_json: "[\"世界史\",\"導入\"]".to_string(),
             body: "この時代の人々は何を大切にしていたのだろうか。".to_string(),
+            file_path: None,
             created_at: "2026-06-11T00:00:00.000Z".to_string(),
             updated_at: "2026-06-11T00:00:00.000Z".to_string(),
             last_used_at: None,
@@ -2057,6 +3164,99 @@ mod sqlite_repository_tests {
                 .get_app_meta("schema_test")
                 .expect("app meta should load"),
             Some("ok".to_string())
+        );
+
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn sqlite_repository_migrates_legacy_parts_with_text_kind_and_file_path_column() {
+        let path = test_database_path("parts-migration");
+        {
+            let connection = Connection::open(&path).expect("legacy database should open");
+            connection
+                .execute_batch(
+                    r#"
+CREATE TABLE parts (
+  id TEXT PRIMARY KEY,
+  title TEXT NOT NULL,
+  category TEXT NOT NULL,
+  tags_json TEXT NOT NULL,
+  body TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  last_used_at TEXT,
+  use_count INTEGER NOT NULL DEFAULT 0,
+  is_favorite INTEGER NOT NULL DEFAULT 0
+);
+INSERT INTO parts(id, title, category, tags_json, body, created_at, updated_at, last_used_at, use_count, is_favorite)
+VALUES ('legacy-part', '既存パーツ', '', '[]', '既存本文', '2026-06-11T00:00:00.000Z', '2026-06-11T00:00:00.000Z', NULL, 0, 0);
+                    "#,
+                )
+                .expect("legacy parts table should be created");
+        }
+
+        let repository = SqliteRepository::new(path.clone()).expect("repository should migrate");
+        let connection = Connection::open(&path).expect("migrated database should open");
+        let columns = connection
+            .prepare("PRAGMA table_info(parts)")
+            .expect("parts pragma should prepare")
+            .query_map([], |row| row.get::<_, String>(1))
+            .expect("parts pragma should query")
+            .collect::<Result<Vec<_>, _>>()
+            .expect("parts columns should load");
+        let parts = repository.list_parts().expect("parts should load");
+
+        assert!(columns.contains(&"kind".to_string()));
+        assert!(columns.contains(&"file_path".to_string()));
+        assert_eq!(parts[0].id, "legacy-part");
+        assert_eq!(parts[0].kind, "text");
+        assert_eq!(parts[0].file_path, None);
+
+        repository
+            .save_part(&PartRecord {
+                title: "更新済み既存パーツ".to_string(),
+                body: "更新済み本文".to_string(),
+                updated_at: "2026-06-12T00:00:00.000Z".to_string(),
+                ..parts[0].clone()
+            })
+            .expect("migrated text part should update");
+        repository
+            .save_part(&PartRecord {
+                id: "word-part".to_string(),
+                kind: "docx".to_string(),
+                title: "Wordパーツ".to_string(),
+                category: "教材".to_string(),
+                tags_json: "[]".to_string(),
+                body: "".to_string(),
+                file_path: Some("C:\\Sebastian\\office-parts\\word-part.docx".to_string()),
+                created_at: "2026-06-12T00:00:00.000Z".to_string(),
+                updated_at: "2026-06-12T00:00:00.000Z".to_string(),
+                last_used_at: None,
+                use_count: 0,
+                is_favorite: false,
+            })
+            .expect("word part should save after migration");
+
+        let updated_parts = repository
+            .list_parts()
+            .expect("parts should load after migration saves");
+        let migrated_part = updated_parts
+            .iter()
+            .find(|part| part.id == "legacy-part")
+            .expect("migrated text part should remain");
+        let word_part = updated_parts
+            .iter()
+            .find(|part| part.id == "word-part")
+            .expect("word part should exist");
+
+        assert_eq!(migrated_part.kind, "text");
+        assert_eq!(migrated_part.title, "更新済み既存パーツ");
+        assert_eq!(migrated_part.file_path, None);
+        assert_eq!(word_part.kind, "docx");
+        assert_eq!(
+            word_part.file_path.as_deref(),
+            Some("C:\\Sebastian\\office-parts\\word-part.docx")
         );
 
         let _ = fs::remove_file(path);

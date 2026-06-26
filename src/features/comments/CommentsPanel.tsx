@@ -1,4 +1,4 @@
-import { Check, Copy, CornerDownRight, Edit3, FilePlus2, Plus, Save, Search, Trash2, X } from "lucide-react";
+import { Check, Copy, CornerDownRight, Edit3, FilePlus2, ListPlus, Plus, Save, Search, Trash2, X } from "lucide-react";
 import { IconButton } from "../../components/IconButton";
 import { HighlightedText } from "../search/queryHighlight";
 import { DEFAULT_COMMENT_SET_ID, type CommentDraft, type CommentItem, type CommentSet } from "./commentTypes";
@@ -9,9 +9,12 @@ type CommentsPanelProps = {
   commentSets: CommentSet[];
   draft: CommentDraft;
   emptyMessage: string;
+  bulkCommentStatus: string;
+  bulkCommentText: string;
   copiedActionId: string | null;
   duplicateTargetCommentSetId: string;
   duplicateTargetCommentSets: CommentSet[];
+  isBulkAdding: boolean;
   isDuplicateMode: boolean;
   isEditing: boolean;
   isEditingCommentSet: boolean;
@@ -20,6 +23,8 @@ type CommentsPanelProps = {
   selectedCommentId: string | null;
   selectedCommentSetId: string;
   onCancel: () => void;
+  onBulkCommentTextChange: (value: string) => void;
+  onCancelBulkAdd: () => void;
   onCancelCommentSet: () => void;
   onCopy: (comment: CommentItem) => void;
   onDelete: () => void;
@@ -31,9 +36,11 @@ type CommentsPanelProps = {
   onNew: () => void;
   onQueryChange: (query: string) => void;
   onSave: () => void;
+  onSaveBulkAdd: () => void;
   onSaveCommentSet: () => void;
   onSelect: (comment: CommentItem) => void;
   onSelectedCommentSetChange: (commentSetId: string) => void;
+  onStartBulkAdd: () => void;
   onStartNewCommentSet: () => void;
   onStartRenameCommentSet: () => void;
   onCommentSetDraftNameChange: (value: string) => void;
@@ -56,9 +63,12 @@ export const CommentsPanel = ({
   commentSets,
   draft,
   emptyMessage,
+  bulkCommentStatus,
+  bulkCommentText,
   copiedActionId,
   duplicateTargetCommentSetId,
   duplicateTargetCommentSets,
+  isBulkAdding,
   isDuplicateMode,
   isEditing,
   isEditingCommentSet,
@@ -67,6 +77,8 @@ export const CommentsPanel = ({
   selectedCommentId,
   selectedCommentSetId,
   onCancel,
+  onBulkCommentTextChange,
+  onCancelBulkAdd,
   onCancelCommentSet,
   onCopy,
   onDelete,
@@ -78,9 +90,11 @@ export const CommentsPanel = ({
   onNew,
   onQueryChange,
   onSave,
+  onSaveBulkAdd,
   onSaveCommentSet,
   onSelect,
   onSelectedCommentSetChange,
+  onStartBulkAdd,
   onStartNewCommentSet,
   onStartRenameCommentSet,
   onCommentSetDraftNameChange,
@@ -157,8 +171,34 @@ export const CommentsPanel = ({
           placeholder="コメント本文"
         />
       </label>
+      <IconButton icon={<ListPlus size={14} />} iconOnly label="コメント一括追加" onClick={onStartBulkAdd} />
       <IconButton icon={<Plus size={14} />} iconOnly label="新規コメント" onClick={onNew} />
     </div>
+
+    {bulkCommentStatus ? (
+      <p className="commentBulkStatus" role="status">
+        {bulkCommentStatus}
+      </p>
+    ) : null}
+
+    {isBulkAdding ? (
+      <div className="commentEditor commentBulkEditor">
+        <label className="wide">
+          コメント一括入力
+          <textarea
+            aria-label="コメント一括入力"
+            rows={6}
+            value={bulkCommentText}
+            onChange={(event) => onBulkCommentTextChange(event.target.value)}
+            placeholder={"1行につき1コメントとして追加します\n空行は無視されます"}
+          />
+        </label>
+        <div className="buttonRow compact">
+          <IconButton icon={<Check size={14} />} iconOnly label="追加" onClick={onSaveBulkAdd} variant="primary" />
+          <IconButton icon={<X size={14} />} iconOnly label="キャンセル" onClick={onCancelBulkAdd} />
+        </div>
+      </div>
+    ) : null}
 
     {isDuplicateMode ? (
       <div className="duplicateModeRow">

@@ -37,6 +37,80 @@ textarea {
   border-right: 1px solid #c8d0d8;
 }
 
+.statusBubble {
+  animation: statusBubbleInOut 1.8s ease-in-out both;
+  background: #ffffff;
+  border: 1px solid #c6d0d8;
+  border-radius: 8px;
+  bottom: 12px;
+  box-shadow: 0 8px 22px rgb(27 39 49 / 18%);
+  color: #1f2b34;
+  font-size: 0.76rem;
+  line-height: 1.45;
+  max-width: min(320px, calc(100vw - 24px));
+  overflow-wrap: anywhere;
+  padding: 9px 11px;
+  pointer-events: none;
+  position: fixed;
+  right: 12px;
+  white-space: normal;
+  z-index: 20;
+}
+
+.statusBubble::after {
+  background: inherit;
+  border-bottom: inherit;
+  border-right: inherit;
+  bottom: -5px;
+  content: "";
+  height: 9px;
+  position: absolute;
+  right: 18px;
+  transform: rotate(45deg);
+  width: 9px;
+}
+
+.statusBubble.info {
+  background: #f8fbfc;
+  border-color: #9fb8c8;
+}
+
+.statusBubble.warning {
+  background: #fff9e9;
+  border-color: #d6b45f;
+  color: #594314;
+}
+
+.statusBubble.error {
+  background: #fff5f3;
+  border-color: #d4a29b;
+  color: #843127;
+}
+
+@keyframes statusBubbleInOut {
+  0% {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+
+  12%,
+  78% {
+    opacity: 1;
+    transform: translateY(0);
+  }
+
+  100% {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .statusBubble {
+    animation: none;
+  }
+}
+
 .section {
   border-top: 1px solid #d7dde3;
   padding: 6px 0;
@@ -207,7 +281,7 @@ textarea {
   align-items: stretch;
   display: grid;
   gap: 4px;
-  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-columns: minmax(0, 1fr) auto auto;
 }
 
 .commentSetRow {
@@ -375,6 +449,18 @@ textarea {
   border: 1px solid #d5dde4;
   border-radius: 4px;
   padding: 7px;
+}
+
+.commentBulkEditor {
+  display: grid;
+  gap: 6px;
+}
+
+.commentBulkStatus {
+  color: #4d5b66;
+  font-size: 0.7rem;
+  margin: 0;
+  min-height: 1em;
 }
 
 .commentEditorFooter {
@@ -615,8 +701,21 @@ textarea {
   padding: 3px 5px;
 }
 
+.partResultFavorite {
+  flex: 0 0 auto;
+  height: 24px;
+  min-height: 24px;
+  width: 24px;
+}
+
 .partResultCopy {
   flex: 0 0 auto;
+}
+
+.partResultActions {
+  display: flex;
+  flex: 0 0 auto;
+  gap: 4px;
 }
 
 .partResultSelect {
@@ -653,7 +752,19 @@ textarea {
   color: #9a6b00;
 }
 
-.resultMain span {
+.partKindBadge {
+  background: #eaf2f5;
+  border: 1px solid #b8ccd7;
+  border-radius: 4px;
+  color: #31596f;
+  display: inline-block;
+  font-size: 0.62rem;
+  font-weight: 600;
+  margin-left: 6px;
+  padding: 1px 4px;
+}
+
+.resultMain > span {
   color: #657380;
   flex: 0 0 auto;
   font-size: 0.66rem;
@@ -792,6 +903,21 @@ textarea {
   min-height: 84px;
   overflow-y: auto;
   -webkit-line-clamp: unset;
+}
+
+.officePartPreview,
+.officePartEditNotice {
+  display: grid;
+  gap: 4px;
+}
+
+.officePartPreview {
+  -webkit-line-clamp: unset;
+}
+
+.officePartPreview p,
+.officePartEditNotice span {
+  margin: 0;
 }
 
 .editPanel {

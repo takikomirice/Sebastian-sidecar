@@ -1,6 +1,6 @@
 # Contributing
 
-Sebastian は公開準備中の private repository です。公開前でも、変更は再現性と型安全性を優先します。
+Sebastian は、教員向けの授業プリント作成支援サイドカーアプリです。変更は再現性、型安全性、ローカルファイルを扱う安全性を優先します。
 
 ## 開発環境
 
@@ -29,7 +29,7 @@ pnpm tauri dev
 - TypeScript では `any` を使わず、関数の引数と返り値に型を付ける
 - 外部 I/O、Tauri command、ファイル操作、Codex App Server 接続にはエラーハンドリングを入れる
 - 参照元を確認してから関数シグネチャやデータ構造を変更する
-- 変更範囲に応じて `pnpm test` と `pnpm run build` を実行する
+- 変更範囲に応じて `pnpm test`、`cargo test --manifest-path src-tauri/Cargo.toml`、`pnpm run build`、`pnpm tauri build` を実行する
 
 ## コミット
 

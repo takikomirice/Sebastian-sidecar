@@ -1,10 +1,47 @@
-import type { Part } from "../../types/part";
+import type { Part, PartKind } from "../../types/part";
 import type { SebastianSqliteDatabase } from "../storage/sqliteDatabase";
 import { matchesPartQuery } from "./partSearch";
 
 const STORAGE_KEY = "sebastian.parts.v0";
 
-const isStoredPartArray = (value: unknown): value is Part[] => Array.isArray(value);
+type StoredPart = Omit<Part, "kind" | "filePath"> & {
+  kind?: unknown;
+  filePath?: unknown;
+};
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null;
+
+const isStringArray = (value: unknown): value is string[] =>
+  Array.isArray(value) && value.every((item) => typeof item === "string");
+
+const isPartKind = (value: unknown): value is PartKind => value === "text" || value === "docx";
+
+const isStoredPart = (value: unknown): value is StoredPart =>
+  isRecord(value) &&
+  typeof value.id === "string" &&
+  typeof value.title === "string" &&
+  typeof value.category === "string" &&
+  isStringArray(value.tags) &&
+  typeof value.body === "string" &&
+  typeof value.createdAt === "string" &&
+  typeof value.updatedAt === "string" &&
+  (value.lastUsedAt === undefined || typeof value.lastUsedAt === "string") &&
+  (value.useCount === undefined || typeof value.useCount === "number") &&
+  (value.isFavorite === undefined || typeof value.isFavorite === "boolean") &&
+  (value.filePath === undefined || typeof value.filePath === "string");
+
+const normalizeStoredPart = (part: StoredPart): Part => {
+  const { kind, filePath, ...basePart } = part;
+  const normalizedKind = isPartKind(kind) ? kind : "text";
+  const normalizedFilePath = typeof filePath === "string" ? filePath : undefined;
+
+  return {
+    ...basePart,
+    kind: normalizedKind,
+    ...(normalizedFilePath ? { filePath: normalizedFilePath } : {})
+  };
+};
 
 export type PartsRepository = {
   list: () => Promise<Part[]>;
@@ -32,12 +69,12 @@ const parseParts = (raw: string | null, onCorrupted?: (raw: string) => void): Pa
   try {
     const parsed: unknown = JSON.parse(raw);
 
-    if (!isStoredPartArray(parsed)) {
+    if (!Array.isArray(parsed) || !parsed.every(isStoredPart)) {
       console.warn("Stored parts data is not an array. Falling back to an empty list.");
       return [];
     }
 
-    return parsed;
+    return parsed.map(normalizeStoredPart);
   } catch (error) {
     console.warn("Stored parts data is corrupted. Falling back to an empty list.", error);
     onCorrupted?.(raw);

@@ -9,6 +9,7 @@ import {
 
 const samplePart = (overrides: Partial<Part> = {}): Part => ({
   id: "part-1",
+  kind: "text",
   title: "導入の問い",
   category: "問い",
   tags: ["世界史", "導入"],
@@ -33,6 +34,20 @@ describe("partSearch", () => {
 
   it("matches a body", () => {
     expect(matchesPartQuery(samplePart({ body: "扇状地の特徴を整理する。" }), "扇状地")).toBe(true);
+  });
+
+  it("matches docx parts by title and kind label without requiring body text", () => {
+    const part = samplePart({
+      kind: "docx",
+      title: "実験プリント",
+      body: "",
+      filePath: "C:\\AppData\\office-parts\\part-1.docx"
+    });
+
+    expect(matchesPartQuery(part, "実験")).toBe(true);
+    expect(matchesPartQuery(part, "docx")).toBe(true);
+    expect(matchesPartQuery(part, "Word")).toBe(true);
+    expect(matchesPartQuery(part, "扇状地")).toBe(false);
   });
 
   it("matches every part when the query is empty", () => {

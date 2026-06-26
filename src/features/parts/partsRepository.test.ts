@@ -19,6 +19,7 @@ const createMemoryStorage = (): Storage => {
 
 const samplePart = (overrides: Partial<Part> = {}): Part => ({
   id: "part-1",
+  kind: "text",
   title: "導入の問い",
   category: "問い",
   tags: ["世界史", "導入"],
@@ -40,7 +41,23 @@ describe("partsRepository", () => {
     storage.setItem("sebastian.parts.v0", JSON.stringify([samplePart()]));
     const repository = createLocalStoragePartsRepository(storage);
 
-    await expect(repository.list()).resolves.toEqual([samplePart()]);
+    await expect(repository.list()).resolves.toEqual([samplePart({ kind: "text" })]);
+  });
+
+  it("loads legacy localStorage parts without kind or filePath as text parts", async () => {
+    const storage = createMemoryStorage();
+    storage.setItem("sebastian.parts.v0", JSON.stringify([samplePart()]));
+    const repository = createLocalStoragePartsRepository(storage);
+
+    const parts = await repository.list();
+
+    expect(parts).toEqual([
+      expect.objectContaining({
+        id: "part-1",
+        kind: "text"
+      })
+    ]);
+    expect(parts[0]).not.toHaveProperty("filePath");
   });
 
   it("returns an empty list and preserves the raw value when localStorage contains broken JSON", async () => {
@@ -74,7 +91,30 @@ describe("partsRepository", () => {
     await repository.save(samplePart());
 
     const reloadedRepository = createLocalStoragePartsRepository(storage);
-    await expect(reloadedRepository.list()).resolves.toEqual([samplePart()]);
+    await expect(reloadedRepository.list()).resolves.toEqual([samplePart({ kind: "text" })]);
+  });
+
+  it("saves and reloads docx parts with their file path", async () => {
+    const storage = createMemoryStorage();
+    const repository = createLocalStoragePartsRepository(storage);
+
+    await repository.save(
+      samplePart({
+        kind: "docx",
+        title: "新しいWordパーツ",
+        body: "",
+        filePath: "C:\\AppData\\office-parts\\part-1.docx"
+      })
+    );
+
+    await expect(repository.list()).resolves.toEqual([
+      samplePart({
+        kind: "docx",
+        title: "新しいWordパーツ",
+        body: "",
+        filePath: "C:\\AppData\\office-parts\\part-1.docx"
+      })
+    ]);
   });
 
   it("updates an existing part by id", async () => {

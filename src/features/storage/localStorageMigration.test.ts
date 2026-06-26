@@ -76,6 +76,7 @@ const createDatabase = (meta: Record<string, string> = {}): TestDatabase => {
 
 const samplePart = (overrides: Partial<Part> = {}): Part => ({
   id: "part-1",
+  kind: "text",
   title: "導入の問い",
   category: "問い",
   tags: ["世界史", "導入"],

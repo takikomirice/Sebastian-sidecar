@@ -3,6 +3,7 @@ import type { Part } from "../../types/part";
 export const sampleParts: Part[] = [
   {
     id: "sample-question-intro",
+    kind: "text",
     title: "導入の問い",
     category: "問い",
     tags: ["導入", "汎用"],
@@ -12,6 +13,7 @@ export const sampleParts: Part[] = [
   },
   {
     id: "sample-answer-example",
+    kind: "text",
     title: "解答例の書き出し",
     category: "解答例",
     tags: ["記述", "型"],

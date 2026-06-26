@@ -7,6 +7,8 @@ import {
   Copy,
   Edit3,
   ExternalLink,
+  FileText,
+  FilePlus2,
   FolderPlus,
   MessageSquare,
   Plus,
@@ -22,6 +24,7 @@ import type { KeyboardEvent } from "react";
 import { createDefaultClipboardAdapter } from "./adapters/clipboard/clipboardAdapter";
 import { IconButton } from "./components/IconButton";
 import { Section } from "./components/Section";
+import { StatusBubble, type BubbleMessage, type BubbleTone } from "./components/StatusBubble";
 import { AgentPanel } from "./features/agent/AgentPanel";
 import {
   createAgentAttachmentInput,
@@ -136,6 +139,9 @@ type AppDiagnostics = {
 };
 const BROWSE_PAGE_SIZE = 100;
 const COPY_FEEDBACK_MS = 1000;
+const BUBBLE_FEEDBACK_MS = 1800;
+const OFFICE_PART_MANUAL_COPY_MESSAGE = "開いたアプリで Ctrl+A → Ctrl+C してください";
+const OFFICE_PART_AUTO_COPY_FALLBACK_MESSAGE = `自動コピーできませんでした。${OFFICE_PART_MANUAL_COPY_MESSAGE}`;
 
 const getDefaultDuplicateTargetCommentSetId = (
   commentSets: CommentSet[],
@@ -231,6 +237,18 @@ const draftFromPart = (part: Part): PartDraft => ({
   body: part.body
 });
 
+const isDocxPart = (part: Part | null | undefined): part is Part & { kind: "docx" } =>
+  part?.kind === "docx";
+
+const getOfficePartFileName = (part: Part): string => {
+  if (!part.filePath) {
+    return "保存先なし";
+  }
+
+  const pathSegments = part.filePath.split(/[\\/]/).filter(Boolean);
+  return pathSegments[pathSegments.length - 1] ?? part.filePath;
+};
+
 const normalizePartDraftForSave = (draft: PartDraft): PartDraft => ({
   title: draft.title,
   category: "",
@@ -264,6 +282,8 @@ const createCommentId = (): string => `comment-${Date.now()}-${Math.random().toS
 
 const createCommentSetId = (): string => `comment-set-${Date.now()}-${Math.random().toString(36).slice(2)}`;
 
+const createOfficePartId = (): string => `part-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+
 const getCommentTitleFromBody = (body: string): string => {
   const normalizedBody = body.trim().replace(/\s+/g, " ");
 
@@ -273,6 +293,12 @@ const getCommentTitleFromBody = (body: string): string => {
 
   return normalizedBody.length > 24 ? `${normalizedBody.slice(0, 24)}...` : normalizedBody;
 };
+
+const getBulkCommentBodies = (text: string): string[] =>
+  text
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0);
 
 const hasSelectedEditableText = (target: EventTarget | null): boolean => {
   if (!(target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement)) {
@@ -487,6 +513,9 @@ function App() {
   const [commentDraft, setCommentDraft] = useState<CommentDraft>(emptyCommentDraft);
   const [isEditingComment, setIsEditingComment] = useState(false);
   const [editingCommentId, setEditingCommentId] = useState<string | null>(null);
+  const [isBulkAddingComments, setIsBulkAddingComments] = useState(false);
+  const [bulkCommentText, setBulkCommentText] = useState("");
+  const [bulkCommentStatus, setBulkCommentStatus] = useState("");
   const [draft, setDraft] = useState<PartDraft>(emptyPartDraft);
   const [editingPartId, setEditingPartId] = useState<string | null>(null);
   const [, setStatus] = useState("準備完了");
@@ -494,6 +523,7 @@ function App() {
   const [isCopyingImage, setIsCopyingImage] = useState(false);
   const [isCopyingDocxImageId, setIsCopyingDocxImageId] = useState<string | null>(null);
   const [copiedActionId, setCopiedActionId] = useState<string | null>(null);
+  const [bubbleMessage, setBubbleMessage] = useState<BubbleMessage | null>(null);
   const [isOpeningDocument, setIsOpeningDocument] = useState(false);
   const [isReloadingImages, setIsReloadingImages] = useState(false);
   const [isReloadingDocuments, setIsReloadingDocuments] = useState(false);
@@ -502,6 +532,8 @@ function App() {
   const [docxImages, setDocxImages] = useState<DocxImageAsset[]>([]);
   const [isLoadingDocxImages, setIsLoadingDocxImages] = useState(false);
   const [docxImageError, setDocxImageError] = useState("");
+  const [officePartPreviewText, setOfficePartPreviewText] = useState("");
+  const [isLoadingOfficePartPreview, setIsLoadingOfficePartPreview] = useState(false);
   const [isPreviewCollapsed, setIsPreviewCollapsed] = useState(false);
   const [appMode, setAppMode] = useState<AppMode>("local");
   const [agentThreads, setAgentThreads] = useState<AgentThread[]>(() => [
@@ -535,6 +567,7 @@ function App() {
   const [isAppDiagnosticsRunning, setIsAppDiagnosticsRunning] = useState(false);
   const isCopyingImageRef = useRef(false);
   const copiedActionTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const bubbleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const isReloadingImagesRef = useRef(false);
   const isReloadingDocumentsRef = useRef(false);
   const isAgentSendingRef = useRef(false);
@@ -555,6 +588,22 @@ function App() {
       setCopiedActionId(null);
       copiedActionTimerRef.current = null;
     }, COPY_FEEDBACK_MS);
+  };
+
+  const showBubble = (message: string, tone: BubbleTone = "info"): void => {
+    if (bubbleTimerRef.current) {
+      clearTimeout(bubbleTimerRef.current);
+    }
+
+    setBubbleMessage({
+      id: `bubble-${Date.now()}-${Math.random().toString(36).slice(2)}`,
+      message,
+      tone
+    });
+    bubbleTimerRef.current = setTimeout(() => {
+      setBubbleMessage(null);
+      bubbleTimerRef.current = null;
+    }, BUBBLE_FEEDBACK_MS);
   };
 
   const selectedMaterialSet = useMemo(
@@ -1215,6 +1264,44 @@ function App() {
   }, [searchTarget, selectedDocument]);
 
   useEffect(() => {
+    let isCancelled = false;
+
+    if (searchTarget !== "parts" || !isDocxPart(selectedPart) || !selectedPart.filePath) {
+      setOfficePartPreviewText("");
+      setIsLoadingOfficePartPreview(false);
+      return () => {
+        isCancelled = true;
+      };
+    }
+
+    setOfficePartPreviewText("");
+    setIsLoadingOfficePartPreview(true);
+
+    invoke<string>("extract_office_part_text", { filePath: selectedPart.filePath })
+      .then((text) => {
+        if (!isCancelled) {
+          setOfficePartPreviewText(typeof text === "string" ? text : "");
+        }
+      })
+      .catch((error) => {
+        console.error("Failed to extract Word part text.", error);
+
+        if (!isCancelled) {
+          setOfficePartPreviewText("");
+        }
+      })
+      .finally(() => {
+        if (!isCancelled) {
+          setIsLoadingOfficePartPreview(false);
+        }
+      });
+
+    return () => {
+      isCancelled = true;
+    };
+  }, [searchTarget, selectedPart]);
+
+  useEffect(() => {
     if (appMode === "agent") {
       agentInputRef.current?.focus();
       return;
@@ -1278,6 +1365,10 @@ function App() {
       if (copiedActionTimerRef.current) {
         clearTimeout(copiedActionTimerRef.current);
       }
+
+      if (bubbleTimerRef.current) {
+        clearTimeout(bubbleTimerRef.current);
+      }
     },
     []
   );
@@ -1331,6 +1422,8 @@ function App() {
     setEditingCommentId(comment.id);
     setCommentDraft(draftFromComment(comment));
     setIsEditingComment(true);
+    setIsBulkAddingComments(false);
+    setBulkCommentText("");
     setStatus("コメントを編集中");
   };
 
@@ -1488,15 +1581,66 @@ function App() {
     setStatus("新規作成");
   };
 
-  const startEditSelectedPart = () => {
-    if (!selectedPart) {
+  const createWordPart = async () => {
+    const partId = createOfficePartId();
+
+    try {
+      const filePath = await invoke<string>("create_office_part_file", { partId });
+      const savedAt = new Date().toISOString();
+      const part: Part = {
+        id: partId,
+        kind: "docx",
+        title: "新しいWordパーツ",
+        category: "",
+        tags: [],
+        body: "",
+        filePath,
+        createdAt: savedAt,
+        updatedAt: savedAt
+      };
+
+      await repository.save(part);
+      if (!isAllMaterialSetsSelected) {
+        await materialSetsRepository.addPart(selectedMaterialSetId, part.id);
+        await refreshMaterialSetLinks(selectedMaterialSetId);
+      }
+      await refreshParts(part.id);
+      setDraft(draftFromPart(part));
+      setEditingPartId(null);
+      setIsEditing(false);
+      setStatus("Wordパーツを作成しました");
+
+      try {
+        await invoke("open_office_part_file", { filePath });
+        const usedPart = markPartUsed(part);
+        await repository.save(usedPart);
+        await refreshParts(usedPart.id);
+        setStatus("Wordパーツを開きました");
+      } catch (error) {
+        console.error("Failed to open created Word part.", error);
+        setStatus("Wordパーツを作成しました。開くには一覧のWordファイル編集ボタンを使ってください");
+        showBubble("Wordパーツを開けませんでした", "error");
+      }
+    } catch (error) {
+      console.error("Failed to create Word part.", error);
+      setStatus("Wordパーツの作成に失敗しました");
+    }
+  };
+
+  const startRenamePart = (part: Part | null | undefined): void => {
+    if (!part) {
       return;
     }
 
-    setEditingPartId(selectedPart.id);
-    setDraft(draftFromPart(selectedPart));
+    setSelectedId(part.id);
+    setEditingPartId(part.id);
+    setDraft(draftFromPart(part));
     setIsEditing(true);
     setStatus("編集中");
+  };
+
+  const startEditSelectedPart = () => {
+    startRenamePart(selectedPart);
   };
 
   const closePartEditor = () => {
@@ -1513,6 +1657,9 @@ function App() {
     setEditingCommentId(null);
     setCommentDraft(emptyCommentDraft());
     setIsEditingComment(true);
+    setIsBulkAddingComments(false);
+    setBulkCommentText("");
+    setBulkCommentStatus("");
     setStatus("新規コメント");
   };
 
@@ -1525,6 +1672,22 @@ function App() {
     } else {
       setCommentDraft(emptyCommentDraft());
     }
+  };
+
+  const startBulkAddComments = () => {
+    setIsEditingComment(false);
+    setEditingCommentId(null);
+    setCommentDraft(selectedComment ? draftFromComment(selectedComment) : emptyCommentDraft());
+    setIsCommentDuplicateMode(false);
+    setIsBulkAddingComments(true);
+    setBulkCommentStatus("");
+    setStatus("コメント一括追加");
+  };
+
+  const closeBulkAddComments = () => {
+    setIsBulkAddingComments(false);
+    setBulkCommentText("");
+    setBulkCommentStatus("");
   };
 
   const addMaterialFolder = async () => {
@@ -1697,22 +1860,110 @@ function App() {
       return;
     }
 
+    const partToDelete = editingPart;
+    let didFailToDeleteWordFile = false;
+
     try {
-      await repository.delete(editingPart.id);
+      if (isDocxPart(partToDelete) && partToDelete.filePath) {
+        try {
+          await invoke("delete_office_part_file", { filePath: partToDelete.filePath });
+        } catch (error) {
+          didFailToDeleteWordFile = true;
+          console.warn("Failed to delete Word part file.", error);
+        }
+      }
+
+      await repository.delete(partToDelete.id);
       await refreshParts(null);
       setDraft(emptyPartDraft());
       setEditingPartId(null);
       setIsEditing(false);
-      setStatus("削除しました");
+      if (didFailToDeleteWordFile) {
+        setStatus("一覧から削除しました。Wordファイルは削除できませんでした");
+        showBubble("Wordファイルは削除できませんでした", "warning");
+      } else {
+        setStatus("削除しました");
+      }
     } catch (error) {
       console.error("Failed to delete part.", error);
       setStatus("削除に失敗しました");
     }
   };
 
-  const copyPartBody = async (partToCopy?: Part) => {
+  const markOfficePartUsed = async (part: Part): Promise<void> => {
+    const usedPart = markPartUsed(part);
+    await repository.save(usedPart);
+    await refreshParts(usedPart.id);
+  };
+
+  const openOfficePartFile = async (part: Part & { kind: "docx" }): Promise<void> => {
+    if (!part.filePath) {
+      throw new Error("Word part file path is missing.");
+    }
+
+    await invoke("open_office_part_file", { filePath: part.filePath });
+    await markOfficePartUsed(part);
+  };
+
+  const openOfficePart = async (partToOpen?: Part): Promise<boolean> => {
+    const part = partToOpen ?? selectedPart;
+
+    if (!isDocxPart(part) || !part.filePath) {
+      setStatus("Wordパーツのファイルが見つかりません");
+      showBubble("Wordパーツを開けませんでした", "error");
+      return false;
+    }
+
     try {
-      const partToMarkUsed = partToCopy ?? selectedPart;
+      await openOfficePartFile(part);
+      setStatus("Wordパーツを開きました");
+      return true;
+    } catch (error) {
+      console.error("Failed to open Word part.", error);
+      setStatus("Wordパーツを開けませんでした");
+      showBubble("Wordパーツを開けませんでした", "error");
+      return false;
+    }
+  };
+
+  const copyOfficePartContent = async (partToCopy?: Part): Promise<void> => {
+    const part = partToCopy ?? selectedPart;
+
+    if (!isDocxPart(part) || !part.filePath) {
+      setStatus("Wordパーツを開けませんでした");
+      showBubble("Wordパーツを開けませんでした", "error");
+      return;
+    }
+
+    try {
+      await invoke("copy_office_part_content", { filePath: part.filePath });
+      await markOfficePartUsed(part);
+      setStatus("Wordパーツをコピーしました");
+      showCopiedAction(partToCopy ? `part:${partToCopy.id}` : "part-preview");
+    } catch (copyError) {
+      console.error("Failed to copy Word part content.", copyError);
+
+      try {
+        await openOfficePartFile(part);
+        setStatus(OFFICE_PART_AUTO_COPY_FALLBACK_MESSAGE);
+        showBubble(OFFICE_PART_AUTO_COPY_FALLBACK_MESSAGE, "warning");
+      } catch (openError) {
+        console.error("Failed to open Word part after copy failure.", openError);
+        setStatus("Wordパーツを開けませんでした");
+        showBubble("Wordパーツを開けませんでした", "error");
+      }
+    }
+  };
+
+  const copyPartBody = async (partToCopy?: Part): Promise<void> => {
+    const partToMarkUsed = partToCopy ?? selectedPart;
+
+    if (isDocxPart(partToMarkUsed)) {
+      await copyOfficePartContent(partToMarkUsed);
+      return;
+    }
+
+    try {
       await clipboardAdapter.writeText(partToCopy?.body ?? draft.body);
 
       if (partToMarkUsed) {
@@ -1752,6 +2003,9 @@ function App() {
     setCommentSetDraftId(null);
     setCommentSetDraftName("");
     setIsEditingCommentSet(true);
+    setIsBulkAddingComments(false);
+    setBulkCommentText("");
+    setBulkCommentStatus("");
     setStatus("コメントセットを作成中");
   };
 
@@ -1765,6 +2019,9 @@ function App() {
     setCommentSetDraftId(selectedSet.id);
     setCommentSetDraftName(selectedSet.name);
     setIsEditingCommentSet(true);
+    setIsBulkAddingComments(false);
+    setBulkCommentText("");
+    setBulkCommentStatus("");
     setStatus("コメントセット名を編集中");
   };
 
@@ -1820,6 +2077,9 @@ function App() {
       setCommentDraft(emptyCommentDraft());
       setEditingCommentId(null);
       setIsEditingComment(false);
+      setIsBulkAddingComments(false);
+      setBulkCommentText("");
+      setBulkCommentStatus("");
       setStatus("コメントセットを削除しました");
     } catch (error) {
       console.error("Failed to delete comment set.", error);
@@ -1876,6 +2136,56 @@ function App() {
     } catch (error) {
       console.error("Failed to save comment.", error);
       setStatus("コメントの保存に失敗しました");
+    }
+  };
+
+  const saveBulkComments = async () => {
+    const bodies = getBulkCommentBodies(bulkCommentText);
+
+    if (bodies.length === 0) {
+      setBulkCommentStatus("追加するコメントがありません");
+      setStatus("追加するコメントがありません");
+      return;
+    }
+
+    const savedAt = new Date().toISOString();
+    const newComments: CommentItem[] = bodies.map((body) => ({
+      id: createCommentId(),
+      commentSetId: selectedCommentSetId,
+      title: getCommentTitleFromBody(body),
+      body,
+      category: "",
+      tags: [],
+      isFavorite: false,
+      createdAt: savedAt,
+      updatedAt: savedAt,
+      lastUsedAt: null
+    }));
+    const lastComment = newComments[newComments.length - 1];
+
+    if (!lastComment) {
+      setBulkCommentStatus("追加するコメントがありません");
+      setStatus("追加するコメントがありません");
+      return;
+    }
+
+    try {
+      for (const comment of newComments) {
+        await commentsRepository.save(comment);
+      }
+
+      await refreshComments(lastComment.id);
+      setCommentDraft(draftFromComment(lastComment));
+      setEditingCommentId(null);
+      setIsEditingComment(false);
+      setIsBulkAddingComments(false);
+      setBulkCommentText("");
+      setBulkCommentStatus(`${newComments.length}件のコメントを追加しました`);
+      setStatus(`${newComments.length}件のコメントを追加しました`);
+    } catch (error) {
+      console.error("Failed to bulk add comments.", error);
+      setBulkCommentStatus("コメント一括追加に失敗しました");
+      setStatus("コメント一括追加に失敗しました");
     }
   };
 
@@ -1945,6 +2255,8 @@ function App() {
   const setCommentDuplicateMode = (isEnabled: boolean) => {
     if (isEnabled) {
       setDuplicateTargetCommentSetId(getDefaultDuplicateTargetCommentSetId(commentSets, selectedCommentSetId));
+      setIsBulkAddingComments(false);
+      setBulkCommentText("");
     }
 
     setIsCommentDuplicateMode(isEnabled);
@@ -2512,15 +2824,15 @@ function App() {
     void copySelectedImage();
   };
 
-  const toggleFavorite = async () => {
-    if (!selectedPart) {
+  const togglePartFavorite = async (part: Part | null | undefined): Promise<void> => {
+    if (!part) {
       return;
     }
 
     try {
       const nextPart = {
-        ...selectedPart,
-        isFavorite: !selectedPart.isFavorite
+        ...part,
+        isFavorite: !part.isFavorite
       };
       await repository.save(nextPart);
       await refreshParts(nextPart.id);
@@ -2529,6 +2841,10 @@ function App() {
       console.error("Failed to toggle favorite part.", error);
       setStatus("お気に入り更新に失敗しました");
     }
+  };
+
+  const toggleFavorite = async () => {
+    await togglePartFavorite(selectedPart);
   };
 
   const previewActions = (
@@ -2589,13 +2905,20 @@ function App() {
           />
         </>
       ) : (
-        <IconButton
-          icon={copiedActionId === "part-preview" ? <Check size={14} /> : <Copy size={14} />}
-          iconOnly
-          label={copiedActionId === "part-preview" ? "コピーしました" : "本文をコピー"}
-          onClick={() => void copyPartBody()}
-          variant="primary"
-        />
+        <>
+          {!isDocxPart(selectedPart) ? (
+            <IconButton
+              disabled={!selectedPart}
+              icon={copiedActionId === "part-preview" ? <Check size={14} /> : <Copy size={14} />}
+              iconOnly
+              label={copiedActionId === "part-preview" ? "コピーしました" : "本文をコピー"}
+              onClick={() => {
+                void copyPartBody();
+              }}
+              variant="primary"
+            />
+          ) : null}
+        </>
       )}
       <button
         aria-controls="preview-body"
@@ -2751,6 +3074,7 @@ function App() {
 
   return (
     <main className="appShell" onKeyDown={handleAppKeyDown}>
+      {bubbleMessage ? <StatusBubble key={bubbleMessage.id} bubble={bubbleMessage} /> : null}
       <div className="modeSwitcher" aria-label="表示モード">
         <button
           aria-label="コメント"
@@ -2790,16 +3114,21 @@ function App() {
           comments={commentSearchResults}
           commentSetDraftName={commentSetDraftName}
           commentSets={commentSets}
+          bulkCommentStatus={bulkCommentStatus}
+          bulkCommentText={bulkCommentText}
           copiedActionId={copiedActionId}
           draft={commentDraft}
           duplicateTargetCommentSetId={duplicateTargetCommentSetId}
           duplicateTargetCommentSets={duplicateTargetCommentSets}
           emptyMessage="このコメントセットにコメントはありません"
+          isBulkAdding={isBulkAddingComments}
           isDuplicateMode={isCommentDuplicateMode}
           isEditing={isEditingComment}
           isEditingCommentSet={isEditingCommentSet}
           canDeleteComment={Boolean(editingComment)}
+          onBulkCommentTextChange={setBulkCommentText}
           onCancel={closeCommentEditor}
+          onCancelBulkAdd={closeBulkAddComments}
           onCancelCommentSet={() => {
             setCommentSetDraftId(null);
             setCommentSetDraftName("");
@@ -2825,6 +3154,9 @@ function App() {
           onSave={() => {
             void saveComment();
           }}
+          onSaveBulkAdd={() => {
+            void saveBulkComments();
+          }}
           onSaveCommentSet={() => {
             void saveCommentSet();
           }}
@@ -2835,7 +3167,11 @@ function App() {
             setEditingCommentId(null);
             setCommentDraft(emptyCommentDraft());
             setIsEditingComment(false);
+            setIsBulkAddingComments(false);
+            setBulkCommentText("");
+            setBulkCommentStatus("");
           }}
+          onStartBulkAdd={startBulkAddComments}
           onStartNewCommentSet={startNewCommentSet}
           onStartRenameCommentSet={startRenameCommentSet}
           onCommentSetDraftNameChange={setCommentSetDraftName}
@@ -2939,7 +3275,7 @@ function App() {
               onChange={(event) => setQuery(event.target.value)}
               placeholder={
                 searchTarget === "parts"
-                  ? "タイトル、本文"
+                  ? "タイトル、本文、docx"
                   : searchTarget === "documents"
                     ? "ファイル名、フォルダ、拡張子、更新日、docx本文"
                     : "ファイル名、フォルダ、拡張子"
@@ -2985,7 +3321,10 @@ function App() {
               </div>
             ) : null}
             {searchTarget === "parts" ? (
-              <IconButton icon={<Plus size={14} />} iconOnly label="パーツ追加" onClick={startNewPart} />
+              <>
+                <IconButton icon={<FilePlus2 size={14} />} iconOnly label="Wordパーツ追加" onClick={() => void createWordPart()} />
+                <IconButton icon={<Plus size={14} />} iconOnly label="パーツ追加" onClick={startNewPart} />
+              </>
             ) : searchTarget === "documents" ? (
               <>
                 <IconButton
@@ -3066,18 +3405,39 @@ function App() {
           {searchTarget === "parts"
             ? searchResults.map((part) => {
                 const copyActionId = `part:${part.id}`;
+                const isWordPart = isDocxPart(part);
                 const isCopied = copiedActionId === copyActionId;
+                const partSummary =
+                  isWordPart && selectedPart?.id === part.id && officePartPreviewText.trim().length > 0
+                    ? officePartPreviewText
+                    : isWordPart
+                      ? getOfficePartFileName(part)
+                      : part.body;
+                const favoriteLabel = part.isFavorite ? "お気に入りから外す" : "お気に入りに追加";
 
                 return (
                   <div
                     className={`resultRow partResultRow ${part.id === selectedId ? "selected" : ""}`}
                     key={part.id}
                   >
+                    {isWordPart ? (
+                      <button
+                        aria-label={favoriteLabel}
+                        className={`starButton partResultFavorite ${part.isFavorite ? "active" : ""}`}
+                        onClick={() => {
+                          void togglePartFavorite(part);
+                        }}
+                        title={favoriteLabel}
+                        type="button"
+                      >
+                        {part.isFavorite ? "★" : "☆"}
+                      </button>
+                    ) : null}
                     <IconButton
                       className="partResultCopy"
                       icon={isCopied ? <Check size={14} /> : <Copy size={14} />}
                       iconOnly
-                      label={isCopied ? "コピーしました" : `本文をコピー: ${part.title}`}
+                      label={isCopied ? "コピーしました" : isWordPart ? `内容をコピー: ${part.title}` : `本文をコピー: ${part.title}`}
                       onClick={() => {
                         void copyPartBody(part);
                       }}
@@ -3090,14 +3450,33 @@ function App() {
                     >
                       <span className="resultMain">
                         <strong>
-                          {part.isFavorite ? <span className="resultFavorite" aria-hidden="true">★ </span> : null}
+                          {part.isFavorite && !isWordPart ? <span className="resultFavorite" aria-hidden="true">★ </span> : null}
                           <HighlightedText text={part.title} query={query} />
+                          {isWordPart ? <span className="partKindBadge">Word</span> : null}
                         </strong>
                         <span>
-                          <HighlightedText text={part.body} query={query} />
+                          <HighlightedText text={partSummary} query={query} />
                         </span>
                       </span>
                     </button>
+                    {isWordPart ? (
+                      <div className="partResultActions">
+                        <IconButton
+                          icon={<Edit3 size={14} />}
+                          iconOnly
+                          label="リネーム"
+                          onClick={() => startRenamePart(part)}
+                        />
+                        <IconButton
+                          icon={<FileText size={14} />}
+                          iconOnly
+                          label="Wordファイルを編集"
+                          onClick={() => {
+                            void openOfficePart(part);
+                          }}
+                        />
+                      </div>
+                    ) : null}
                   </div>
                 );
               })
@@ -3334,29 +3713,45 @@ function App() {
                       <HighlightedText text={draft.title || "パーツ未選択"} query={query} />
                     </h3>
                   </div>
-                  <div className="previewActions">
-                    <button
-                      aria-label={selectedPart?.isFavorite ? "お気に入りから外す" : "お気に入りに追加"}
-                      className={`starButton ${selectedPart?.isFavorite ? "active" : ""}`}
-                      disabled={!selectedPart}
-                      onClick={toggleFavorite}
-                      title={selectedPart?.isFavorite ? "お気に入りから外す" : "お気に入りに追加"}
-                      type="button"
-                    >
-                      {selectedPart?.isFavorite ? "★" : "☆"}
-                    </button>
-                    <IconButton
-                      disabled={!selectedPart}
-                      icon={<Edit3 size={14} />}
-                      iconOnly
-                      label="編集"
-                      onClick={startEditSelectedPart}
-                    />
-                  </div>
+                  {!isDocxPart(selectedPart) ? (
+                    <div className="previewActions">
+                      <button
+                        aria-label={selectedPart?.isFavorite ? "お気に入りから外す" : "お気に入りに追加"}
+                        className={`starButton ${selectedPart?.isFavorite ? "active" : ""}`}
+                        disabled={!selectedPart}
+                        onClick={toggleFavorite}
+                        title={selectedPart?.isFavorite ? "お気に入りから外す" : "お気に入りに追加"}
+                        type="button"
+                      >
+                        {selectedPart?.isFavorite ? "★" : "☆"}
+                      </button>
+                      <IconButton
+                        disabled={!selectedPart}
+                        icon={<Edit3 size={14} />}
+                        iconOnly
+                        label="編集"
+                        onClick={startEditSelectedPart}
+                      />
+                    </div>
+                  ) : null}
                 </div>
-                <p className="bodyPreview">
-                  <HighlightedText text={draft.body || "候補からパーツを選択するか、新規作成してください。"} query={query} />
-                </p>
+                {isDocxPart(selectedPart) ? (
+                  <div className="bodyPreview officePartPreview">
+                    {isLoadingOfficePartPreview ? (
+                      <p className="emptyText">プレビュー読込中</p>
+                    ) : officePartPreviewText.trim().length > 0 ? (
+                      <p>
+                        <HighlightedText text={officePartPreviewText} query={query} />
+                      </p>
+                    ) : (
+                      <p>{getOfficePartFileName(selectedPart)}</p>
+                    )}
+                  </div>
+                ) : (
+                  <p className="bodyPreview">
+                    <HighlightedText text={draft.body || "候補からパーツを選択するか、新規作成してください。"} query={query} />
+                  </p>
+                )}
               </div>
             ) : (
               <div className="editPanel">
@@ -3368,14 +3763,21 @@ function App() {
                       onChange={(event) => setDraft((current) => ({ ...current, title: event.target.value }))}
                     />
                   </label>
-                  <label className="wide">
-                    本文
-                    <textarea
-                      value={draft.body}
-                      onChange={(event) => setDraft((current) => ({ ...current, body: event.target.value }))}
-                      rows={4}
-                    />
-                  </label>
+                  {isDocxPart(editingPart) ? (
+                    <div className="wide officePartEditNotice">
+                      <span>Wordパーツ</span>
+                      <span>本文はWordで編集します。タイトルだけ保存できます。</span>
+                    </div>
+                  ) : (
+                    <label className="wide">
+                      本文
+                      <textarea
+                        value={draft.body}
+                        onChange={(event) => setDraft((current) => ({ ...current, body: event.target.value }))}
+                        rows={4}
+                      />
+                    </label>
+                  )}
                 </div>
                 <div className="buttonRow compact">
                   <IconButton icon={<Save size={14} />} iconOnly label="保存" onClick={savePart} variant="primary" />

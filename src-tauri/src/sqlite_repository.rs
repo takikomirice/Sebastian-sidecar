@@ -75,10 +75,12 @@ pub struct DocumentTextRecord {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PartRecord {
     pub id: String,
+    pub kind: String,
     pub title: String,
     pub category: String,
     pub tags_json: String,
     pub body: String,
+    pub file_path: Option<String>,
     pub created_at: String,
     pub updated_at: String,
     pub last_used_at: Option<String>,
@@ -282,10 +284,12 @@ CREATE INDEX IF NOT EXISTS idx_document_texts_status ON document_texts(status);
 
 CREATE TABLE IF NOT EXISTS parts (
   id TEXT PRIMARY KEY,
+  kind TEXT NOT NULL DEFAULT 'text',
   title TEXT NOT NULL,
   category TEXT NOT NULL,
   tags_json TEXT NOT NULL,
   body TEXT NOT NULL,
+  file_path TEXT,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL,
   last_used_at TEXT,
@@ -400,9 +404,31 @@ CREATE TABLE IF NOT EXISTS artifacts (
                 "#,
             )
             .map_err(|error| format!("SQLiteスキーマを初期化できませんでした: {error}"))?;
+        self.ensure_part_schema(&connection)?;
         self.ensure_comment_set_schema(&connection)?;
         self.ensure_agent_chat_schema(&connection)?;
         self.ensure_agent_artifact_schema(&connection)?;
+        Ok(())
+    }
+
+    fn ensure_part_schema(&self, connection: &Connection) -> Result<(), String> {
+        let columns = Self::table_columns(connection, "parts")?;
+
+        if !columns.iter().any(|column_name| column_name == "kind") {
+            connection
+                .execute(
+                    "ALTER TABLE parts ADD COLUMN kind TEXT NOT NULL DEFAULT 'text'",
+                    [],
+                )
+                .map_err(|error| format!("SQLite partsへkindを追加できませんでした: {error}"))?;
+        }
+
+        if !columns.iter().any(|column_name| column_name == "file_path") {
+            connection
+                .execute("ALTER TABLE parts ADD COLUMN file_path TEXT", [])
+                .map_err(|error| format!("SQLite partsへfile_pathを追加できませんでした: {error}"))?;
+        }
+
         Ok(())
     }
 
@@ -956,22 +982,26 @@ VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
                 r#"
 INSERT INTO parts(
   id,
+  kind,
   title,
   category,
   tags_json,
   body,
+  file_path,
   created_at,
   updated_at,
   last_used_at,
   use_count,
   is_favorite
 )
-VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
 ON CONFLICT(id) DO UPDATE SET
+  kind = excluded.kind,
   title = excluded.title,
   category = excluded.category,
   tags_json = excluded.tags_json,
   body = excluded.body,
+  file_path = excluded.file_path,
   created_at = excluded.created_at,
   updated_at = excluded.updated_at,
   last_used_at = excluded.last_used_at,
@@ -980,10 +1010,12 @@ ON CONFLICT(id) DO UPDATE SET
                 "#,
                 params![
                     part.id,
+                    part.kind,
                     part.title,
                     part.category,
                     part.tags_json,
                     part.body,
+                    part.file_path,
                     part.created_at,
                     part.updated_at,
                     part.last_used_at,
@@ -1000,7 +1032,7 @@ ON CONFLICT(id) DO UPDATE SET
         let mut statement = connection
             .prepare(
                 r#"
-SELECT id, title, category, tags_json, body, created_at, updated_at, last_used_at, use_count, is_favorite
+SELECT id, kind, title, category, tags_json, body, file_path, created_at, updated_at, last_used_at, use_count, is_favorite
 FROM parts
 ORDER BY updated_at DESC, id ASC
                 "#,
@@ -1008,18 +1040,22 @@ ORDER BY updated_at DESC, id ASC
             .map_err(|error| format!("SQLite partsクエリを準備できませんでした: {error}"))?;
         let rows = statement
             .query_map([], |row| {
-                let is_favorite: i64 = row.get(9)?;
+                let is_favorite: i64 = row.get(11)?;
+                let kind: String = row.get(1)?;
+                let normalized_kind = if kind == "docx" { "docx" } else { "text" };
 
                 Ok(PartRecord {
                     id: row.get(0)?,
-                    title: row.get(1)?,
-                    category: row.get(2)?,
-                    tags_json: row.get(3)?,
-                    body: row.get(4)?,
-                    created_at: row.get(5)?,
-                    updated_at: row.get(6)?,
-                    last_used_at: row.get(7)?,
-                    use_count: row.get(8)?,
+                    kind: normalized_kind.to_string(),
+                    title: row.get(2)?,
+                    category: row.get(3)?,
+                    tags_json: row.get(4)?,
+                    body: row.get(5)?,
+                    file_path: row.get(6)?,
+                    created_at: row.get(7)?,
+                    updated_at: row.get(8)?,
+                    last_used_at: row.get(9)?,
+                    use_count: row.get(10)?,
                     is_favorite: is_favorite != 0,
                 })
             })

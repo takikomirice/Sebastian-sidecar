@@ -290,6 +290,87 @@ describe("App", () => {
     expect(screen.queryByRole("button", { name: "コメントをコピー: コメント本文なし" })).not.toBeInTheDocument();
   });
 
+  it("bulk adds trimmed comments to the selected comment set without overwriting existing comments", async () => {
+    render(<App />);
+    await waitForInitialAppLoad();
+
+    fireEvent.click(screen.getByRole("button", { name: "コメント" }));
+    fireEvent.click(screen.getByRole("button", { name: "新規コメント" }));
+    fireEvent.change(screen.getByRole("textbox", { name: "コメント本文" }), { target: { value: "既存コメント" } });
+    fireEvent.click(screen.getByRole("button", { name: "コメントを保存" }));
+    expect(await screen.findByRole("button", { name: "コメント: 既存コメント" })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "コメントセット追加" }));
+    fireEvent.change(await screen.findByRole("textbox", { name: "コメントセット名" }), {
+      target: { value: "レポート採点" }
+    });
+    fireEvent.click(screen.getByRole("button", { name: "コメントセット保存" }));
+    await waitFor(() => expect(screen.queryByRole("textbox", { name: "コメントセット名" })).not.toBeInTheDocument());
+    const reportSetId = (screen.getByRole("combobox", { name: "コメントセット" }) as HTMLSelectElement).value;
+
+    const bulkAddButton = screen.getByRole("button", { name: "コメント一括追加" });
+    expect(bulkAddButton).toHaveClass("iconOnlyButton");
+    expect(bulkAddButton).toHaveAttribute("title", "コメント一括追加");
+    expect(bulkAddButton).not.toHaveTextContent("コメント一括追加");
+    expect(bulkAddButton.querySelector(".lucide-list-plus")).not.toBeNull();
+    fireEvent.click(bulkAddButton);
+    expect(screen.queryByRole("textbox", { name: "コメント本文" })).not.toBeInTheDocument();
+    const bulkTextarea = screen.getByRole("textbox", { name: "コメント一括入力" });
+    expect(bulkTextarea).toHaveAttribute("placeholder", "1行につき1コメントとして追加します\n空行は無視されます");
+    fireEvent.change(bulkTextarea, {
+      target: { value: "  観点Aのコメント  \n\n観点Bのコメント\n   \n観点Cのコメント" }
+    });
+    fireEvent.click(screen.getByRole("button", { name: "追加" }));
+
+    expect(await screen.findByText("3件のコメントを追加しました")).toBeInTheDocument();
+    expect(screen.queryByRole("textbox", { name: "コメント一括入力" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "コメント: 観点Aのコメント" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "コメント: 観点Bのコメント" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "コメント: 観点Cのコメント" }).closest(".commentRow")).toHaveClass("selected");
+
+    fireEvent.change(screen.getByRole("combobox", { name: "コメントセット" }), {
+      target: { value: "comment-set-uncategorized" }
+    });
+    expect(await screen.findByRole("button", { name: "コメント: 既存コメント" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "コメント: 観点Aのコメント" })).not.toBeInTheDocument();
+
+    const storedComments = JSON.parse(window.localStorage.getItem("sebastian.comments.v0") ?? "[]") as Array<{
+      id: string;
+      body: string;
+      category: string;
+      commentSetId: string;
+      isFavorite: boolean;
+      tags: string[];
+    }>;
+    const reportComments = storedComments.filter((comment) => comment.commentSetId === reportSetId);
+    expect(storedComments).toHaveLength(4);
+    expect(new Set(storedComments.map((comment) => comment.id)).size).toBe(4);
+    expect(reportComments).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ body: "観点Aのコメント", category: "", isFavorite: false, tags: [] }),
+        expect.objectContaining({ body: "観点Bのコメント", category: "", isFavorite: false, tags: [] }),
+        expect.objectContaining({ body: "観点Cのコメント", category: "", isFavorite: false, tags: [] })
+      ])
+    );
+  });
+
+  it("does not save bulk comments when there are no valid lines", async () => {
+    render(<App />);
+    await waitForInitialAppLoad();
+
+    fireEvent.click(screen.getByRole("button", { name: "コメント" }));
+    fireEvent.click(screen.getByRole("button", { name: "コメント一括追加" }));
+    fireEvent.change(screen.getByRole("textbox", { name: "コメント一括入力" }), {
+      target: { value: "   \n\t\n" }
+    });
+    fireEvent.click(screen.getByRole("button", { name: "追加" }));
+
+    expect(JSON.parse(window.localStorage.getItem("sebastian.comments.v0") ?? "[]")).toEqual([]);
+    expect(screen.getByRole("textbox", { name: "コメント一括入力" })).toHaveValue("   \n\t\n");
+    expect(screen.getByText("追加するコメントがありません")).toBeInTheDocument();
+    expect(screen.getByText("このコメントセットにコメントはありません")).toBeInTheDocument();
+  });
+
   it("creates consecutive comments without overwriting the selected comment", async () => {
     render(<App />);
     await waitForInitialAppLoad();
@@ -1451,6 +1532,418 @@ describe("App", () => {
     expect(materialSetPartLinks.filter((link) => link.materialSetId === materialSetId)).toHaveLength(2);
   });
 
+  it("creates, displays, copies, renames, opens, and deletes a Word part from the result row", async () => {
+    const consoleError = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const createdFilePath = "C:\\Users\\teacher\\AppData\\Roaming\\Sebastian\\office-parts\\word-part-1.docx";
+    tauriCoreMock.invoke.mockImplementation((command: string, args?: { partId?: string; filePath?: string }) => {
+      if (command === "create_office_part_file") {
+        return Promise.resolve(createdFilePath);
+      }
+
+      if (command === "open_office_part_file") {
+        return Promise.resolve(null);
+      }
+
+      if (command === "delete_office_part_file") {
+        return Promise.resolve(null);
+      }
+
+      if (command === "copy_office_part_content") {
+        return Promise.resolve(null);
+      }
+
+      if (command === "extract_office_part_text") {
+        return Promise.resolve("Word本文プレビュー\n表の文字");
+      }
+
+      if (command === "scan_image_folder" || command === "scan_document_folder") {
+        return Promise.resolve([]);
+      }
+
+      return Promise.resolve(null);
+    });
+
+    try {
+      render(<App />);
+      await waitForInitialAppLoad();
+
+      fireEvent.click(screen.getByRole("button", { name: "教材セット追加" }));
+      fireEvent.change(await screen.findByRole("textbox", { name: "教材セット名" }), { target: { value: "Word教材" } });
+      fireEvent.click(screen.getByRole("button", { name: "教材セット保存" }));
+      await waitFor(() => expect(screen.queryByRole("textbox", { name: "教材セット名" })).not.toBeInTheDocument());
+      const materialSetId = (screen.getByRole("combobox", { name: "教材セット" }) as HTMLSelectElement).value;
+
+      fireEvent.change(screen.getByRole("combobox", { name: "検索対象" }), { target: { value: "parts" } });
+      const addWordPartButton = await screen.findByRole("button", { name: "Wordパーツ追加" });
+      expect(addWordPartButton).toHaveClass("iconOnlyButton");
+      expect(addWordPartButton).toHaveAttribute("title", "Wordパーツ追加");
+      fireEvent.click(addWordPartButton);
+
+      expect(await screen.findByRole("button", { name: "候補: 新しいWordパーツ" })).toBeInTheDocument();
+      expect(screen.getByText("Word")).toHaveClass("partKindBadge");
+      expect(screen.queryByText("Wordパーツ")).not.toBeInTheDocument();
+      await waitFor(() => expect(getPreviewSection()).toHaveTextContent("Word本文プレビュー"));
+      expect(getPreviewSection()).toHaveTextContent("表の文字");
+      expect(within(getPreviewSection()).queryByRole("button", { name: "内容をコピー" })).not.toBeInTheDocument();
+      expect(within(getPreviewSection()).queryByRole("button", { name: "開いて編集" })).not.toBeInTheDocument();
+      expect(within(getPreviewSection()).queryByRole("button", { name: "本文をコピー" })).not.toBeInTheDocument();
+      expect(within(getPreviewSection()).queryByRole("button", { name: "編集" })).not.toBeInTheDocument();
+      expect(within(getPreviewSection()).queryByRole("button", { name: "お気に入りに追加" })).not.toBeInTheDocument();
+      expect(within(getPreviewSection()).queryByText("Wordで開いて編集できます")).not.toBeInTheDocument();
+      expect(within(getPreviewSection()).queryByText("内容コピーはWord自動コピーを試し、失敗時は手動コピー案内を表示します")).not.toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "コピーしました" })).not.toBeInTheDocument();
+
+      expect(tauriCoreMock.invoke).toHaveBeenCalledWith("create_office_part_file", {
+        partId: expect.stringMatching(/^part-/)
+      });
+      expect(tauriCoreMock.invoke).toHaveBeenCalledWith("open_office_part_file", { filePath: createdFilePath });
+      expect(tauriCoreMock.invoke).toHaveBeenCalledWith("extract_office_part_text", { filePath: createdFilePath });
+
+      const storedParts = JSON.parse(window.localStorage.getItem("sebastian.parts.v0") ?? "[]") as Array<{
+        id: string;
+        title: string;
+        kind: string;
+        body: string;
+        filePath: string;
+      }>;
+      const wordPart = storedParts.find((part) => part.kind === "docx");
+      expect(wordPart).toEqual(
+        expect.objectContaining({
+          title: "新しいWordパーツ",
+          kind: "docx",
+          body: "",
+          filePath: createdFilePath
+        })
+      );
+
+      const materialSetPartLinks = JSON.parse(window.localStorage.getItem("sebastian.materialSetParts.v0") ?? "[]") as Array<{
+        materialSetId: string;
+        partId: string;
+      }>;
+      expect(materialSetPartLinks).toEqual(
+        expect.arrayContaining([expect.objectContaining({ materialSetId, partId: wordPart?.id })])
+      );
+
+      fireEvent.click(screen.getByRole("button", { name: "内容をコピー: 新しいWordパーツ" }));
+      await waitFor(() =>
+        expect(tauriCoreMock.invoke).toHaveBeenCalledWith("copy_office_part_content", { filePath: createdFilePath })
+      );
+      expect(screen.getByRole("button", { name: "コピーしました" })).toBeInTheDocument();
+      expect(screen.queryByRole("status")).not.toBeInTheDocument();
+
+      fireEvent.click(screen.getByRole("button", { name: "リネーム" }));
+      expect(screen.getByRole("textbox", { name: "タイトル" })).toHaveValue("新しいWordパーツ");
+      expect(screen.queryByRole("textbox", { name: "本文" })).not.toBeInTheDocument();
+      fireEvent.change(screen.getByRole("textbox", { name: "タイトル" }), { target: { value: "図表入りプリント" } });
+      fireEvent.click(screen.getByRole("button", { name: "保存" }));
+      expect(await screen.findByRole("button", { name: "候補: 図表入りプリント" })).toBeInTheDocument();
+
+      fireEvent.click(screen.getByRole("button", { name: "Wordファイルを編集" }));
+      expect(tauriCoreMock.invoke).toHaveBeenCalledWith("open_office_part_file", { filePath: createdFilePath });
+
+      fireEvent.click(screen.getByRole("button", { name: "リネーム" }));
+      fireEvent.click(screen.getByRole("button", { name: "削除" }));
+      await waitFor(() => expect(screen.queryByRole("button", { name: "候補: 図表入りプリント" })).not.toBeInTheDocument());
+      expect(tauriCoreMock.invoke).toHaveBeenCalledWith("delete_office_part_file", { filePath: createdFilePath });
+    } finally {
+      consoleError.mockRestore();
+    }
+  });
+
+  it("removes a Word part from the list when deleting its file fails", async () => {
+    const consoleWarn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const consoleError = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const filePath = "C:\\Users\\teacher\\AppData\\Roaming\\Sebastian\\office-parts\\locked-word-part.docx";
+    window.localStorage.setItem(
+      "sebastian.parts.v0",
+      JSON.stringify([
+        {
+          id: "locked-word-part",
+          kind: "docx",
+          title: "削除するWordパーツ",
+          category: "",
+          tags: [],
+          body: "",
+          filePath,
+          createdAt: "2026-06-25T00:00:00.000Z",
+          updatedAt: "2026-06-25T00:00:00.000Z"
+        }
+      ])
+    );
+    tauriCoreMock.invoke.mockImplementation((command: string) => {
+      if (command === "delete_office_part_file") {
+        return Promise.reject(new Error("file is locked"));
+      }
+
+      if (command === "extract_office_part_text") {
+        return Promise.resolve("Word本文");
+      }
+
+      if (command === "scan_image_folder" || command === "scan_document_folder") {
+        return Promise.resolve([]);
+      }
+
+      return Promise.resolve(null);
+    });
+
+    try {
+      render(<App />);
+      await waitForInitialAppLoad();
+      fireEvent.change(screen.getByRole("combobox", { name: "検索対象" }), { target: { value: "parts" } });
+      fireEvent.click(await screen.findByRole("button", { name: "候補: 削除するWordパーツ" }));
+      fireEvent.click(screen.getByRole("button", { name: "リネーム" }));
+      fireEvent.click(screen.getByRole("button", { name: "削除" }));
+
+      await waitFor(() => expect(screen.queryByRole("button", { name: "候補: 削除するWordパーツ" })).not.toBeInTheDocument());
+      expect(tauriCoreMock.invoke).toHaveBeenCalledWith("delete_office_part_file", { filePath });
+      expect(JSON.parse(window.localStorage.getItem("sebastian.parts.v0") ?? "[]")).toEqual([]);
+      expect(await screen.findByRole("status")).toHaveTextContent("Wordファイルは削除できませんでした");
+      expect(consoleWarn).toHaveBeenCalledWith("Failed to delete Word part file.", expect.any(Error));
+    } finally {
+      consoleWarn.mockRestore();
+      consoleError.mockRestore();
+    }
+  });
+
+  it("copies a Word part through Word COM from the result row with check feedback and no bubble", async () => {
+    const filePath = "C:\\Users\\teacher\\AppData\\Roaming\\Sebastian\\office-parts\\word-part-copy.docx";
+    window.localStorage.setItem(
+      "sebastian.parts.v0",
+      JSON.stringify([
+        {
+          id: "word-part-copy",
+          kind: "docx",
+          title: "コピーできるWordパーツ",
+          category: "",
+          tags: [],
+          body: "",
+          filePath,
+          createdAt: "2026-06-25T00:00:00.000Z",
+          updatedAt: "2026-06-25T00:00:00.000Z"
+        }
+      ])
+    );
+    tauriCoreMock.invoke.mockImplementation((command: string) => {
+      if (command === "copy_office_part_content") {
+        return Promise.resolve(null);
+      }
+
+      if (command === "extract_office_part_text") {
+        return Promise.resolve("コピー対象の本文");
+      }
+
+      if (command === "open_office_part_file") {
+        return Promise.reject(new Error("open should not be called"));
+      }
+
+      if (command === "scan_image_folder" || command === "scan_document_folder") {
+        return Promise.resolve([]);
+      }
+
+      return Promise.resolve(null);
+    });
+
+    render(<App />);
+    await waitForInitialAppLoad();
+    fireEvent.change(screen.getByRole("combobox", { name: "検索対象" }), { target: { value: "parts" } });
+    const copyButton = await screen.findByRole("button", { name: "内容をコピー: コピーできるWordパーツ" });
+    expect(copyButton).toHaveAttribute("title", "内容をコピー: コピーできるWordパーツ");
+
+    vi.useFakeTimers();
+    try {
+      await act(async () => {
+        fireEvent.click(copyButton);
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      expect(tauriCoreMock.invoke).toHaveBeenCalledWith("copy_office_part_content", { filePath });
+      expect(tauriCoreMock.invoke).not.toHaveBeenCalledWith("open_office_part_file", { filePath });
+      expect(screen.getByRole("button", { name: "コピーしました" })).toBeInTheDocument();
+      expect(screen.queryByRole("status")).not.toBeInTheDocument();
+
+      await act(async () => {
+        vi.advanceTimersByTime(1000);
+      });
+
+      expect(screen.getByRole("button", { name: "内容をコピー: コピーできるWordパーツ" })).toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("opens a Word part and shows manual copy guidance when Word COM copy fails", async () => {
+    const consoleError = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const filePath = "C:\\Users\\teacher\\AppData\\Roaming\\Sebastian\\office-parts\\word-part-fallback.docx";
+    window.localStorage.setItem(
+      "sebastian.parts.v0",
+      JSON.stringify([
+        {
+          id: "word-part-fallback",
+          kind: "docx",
+          title: "手動コピーするWordパーツ",
+          category: "",
+          tags: [],
+          body: "",
+          filePath,
+          createdAt: "2026-06-25T00:00:00.000Z",
+          updatedAt: "2026-06-25T00:00:00.000Z"
+        }
+      ])
+    );
+    tauriCoreMock.invoke.mockImplementation((command: string) => {
+      if (command === "copy_office_part_content") {
+        return Promise.reject(new Error("Word COM failed"));
+      }
+
+      if (command === "extract_office_part_text") {
+        return Promise.resolve("手動コピー対象の本文");
+      }
+
+      if (command === "open_office_part_file") {
+        return Promise.resolve(null);
+      }
+
+      if (command === "scan_image_folder" || command === "scan_document_folder") {
+        return Promise.resolve([]);
+      }
+
+      return Promise.resolve(null);
+    });
+
+    try {
+      render(<App />);
+      await waitForInitialAppLoad();
+      fireEvent.change(screen.getByRole("combobox", { name: "検索対象" }), { target: { value: "parts" } });
+
+      await act(async () => {
+        fireEvent.click(await screen.findByRole("button", { name: "内容をコピー: 手動コピーするWordパーツ" }));
+        await Promise.resolve();
+      });
+
+      expect(tauriCoreMock.invoke).toHaveBeenCalledWith("copy_office_part_content", { filePath });
+      expect(tauriCoreMock.invoke).toHaveBeenCalledWith("open_office_part_file", { filePath });
+      expect(screen.queryByRole("button", { name: "コピーしました" })).not.toBeInTheDocument();
+      const bubble = screen.getByRole("status");
+      expect(bubble).toHaveTextContent("自動コピーできませんでした。開いたアプリで Ctrl+A → Ctrl+C してください");
+      expect(bubble).toHaveClass("statusBubble", "warning");
+    } finally {
+      consoleError.mockRestore();
+    }
+  });
+
+  it("shows a temporary bubble when opening a Word part fails", async () => {
+    const consoleError = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const filePath = "C:\\Users\\teacher\\AppData\\Roaming\\Sebastian\\office-parts\\word-part-fail.docx";
+    window.localStorage.setItem(
+      "sebastian.parts.v0",
+      JSON.stringify([
+        {
+          id: "word-part-fail",
+          kind: "docx",
+          title: "失敗するWordパーツ",
+          category: "",
+          tags: [],
+          body: "",
+          filePath,
+          createdAt: "2026-06-25T00:00:00.000Z",
+          updatedAt: "2026-06-25T00:00:00.000Z"
+        }
+      ])
+    );
+    tauriCoreMock.invoke.mockImplementation((command: string) => {
+      if (command === "open_office_part_file") {
+        return Promise.reject(new Error("open failed"));
+      }
+
+      if (command === "extract_office_part_text") {
+        return Promise.resolve("");
+      }
+
+      if (command === "scan_image_folder" || command === "scan_document_folder") {
+        return Promise.resolve([]);
+      }
+
+      return Promise.resolve(null);
+    });
+
+    try {
+      render(<App />);
+      await waitForInitialAppLoad();
+      fireEvent.change(screen.getByRole("combobox", { name: "検索対象" }), { target: { value: "parts" } });
+      const openButton = await screen.findByRole("button", { name: "Wordファイルを編集" });
+
+      vi.useFakeTimers();
+      try {
+        await act(async () => {
+          fireEvent.click(openButton);
+          await Promise.resolve();
+        });
+
+        const bubble = screen.getByRole("status");
+        expect(bubble).toHaveTextContent("Wordパーツを開けませんでした");
+        expect(bubble).toHaveClass("statusBubble", "error");
+
+        await act(async () => {
+          vi.advanceTimersByTime(1800);
+        });
+
+        expect(screen.queryByRole("status")).not.toBeInTheDocument();
+      } finally {
+        vi.useRealTimers();
+      }
+    } finally {
+      consoleError.mockRestore();
+    }
+  });
+
+  it("does not show a bubble when opening a Word part succeeds", async () => {
+    const filePath = "C:\\Users\\teacher\\AppData\\Roaming\\Sebastian\\office-parts\\word-part-ok.docx";
+    window.localStorage.setItem(
+      "sebastian.parts.v0",
+      JSON.stringify([
+        {
+          id: "word-part-ok",
+          kind: "docx",
+          title: "開けるWordパーツ",
+          category: "",
+          tags: [],
+          body: "",
+          filePath,
+          createdAt: "2026-06-25T00:00:00.000Z",
+          updatedAt: "2026-06-25T00:00:00.000Z"
+        }
+      ])
+    );
+    tauriCoreMock.invoke.mockImplementation((command: string) => {
+      if (command === "open_office_part_file") {
+        return Promise.resolve(null);
+      }
+
+      if (command === "extract_office_part_text") {
+        return Promise.resolve("開ける本文");
+      }
+
+      if (command === "scan_image_folder" || command === "scan_document_folder") {
+        return Promise.resolve([]);
+      }
+
+      return Promise.resolve(null);
+    });
+
+    render(<App />);
+    await waitForInitialAppLoad();
+    fireEvent.change(screen.getByRole("combobox", { name: "検索対象" }), { target: { value: "parts" } });
+
+    fireEvent.click(await screen.findByRole("button", { name: "Wordファイルを編集" }));
+
+    await waitFor(() =>
+      expect(tauriCoreMock.invoke).toHaveBeenCalledWith("open_office_part_file", { filePath })
+    );
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "コピーしました" })).not.toBeInTheDocument();
+  });
+
   it("records usage history when copying the selected part body without changing updatedAt", async () => {
     render(<App />);
     await waitForInitialAppLoad();
@@ -1474,6 +1967,7 @@ describe("App", () => {
       )
     );
     expect(within(preview).getByRole("button", { name: "コピーしました" })).toBeInTheDocument();
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
     const storedParts = JSON.parse(window.localStorage.getItem("sebastian.parts.v0") ?? "[]");
     expect(storedParts).toEqual(
       expect.arrayContaining([
