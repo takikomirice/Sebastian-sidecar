@@ -25,7 +25,7 @@ Word パーツはアプリデータフォルダ内に `.docx` として保存さ
 
 最新版のダウンロードは GitHub Releases を参照してください。
 
-- Windows インストーラーは `Sebastian_0.2.0_x64-setup.exe` のような NSIS 形式で配布します。
+- Windows インストーラーは `Sebastian_0.2.1_x64-setup.exe` のような NSIS 形式で配布します。
 - v0.1.6 以降を公開リリースとして扱い、GitHub Releases で配布します。
 - v0.1.5 以前は開発途中版として扱い、GitHub Releases には載せない方針です。
 - 詳細な変更履歴は [CHANGELOG.md](CHANGELOG.md) を参照してください。

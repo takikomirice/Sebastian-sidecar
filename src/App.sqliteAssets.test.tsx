@@ -104,6 +104,17 @@ const createIndexedImages = (count: number) =>
     modifiedAt: new Date(Date.UTC(2026, 5, index + 1)).toISOString()
   }));
 
+const createIndexedDocuments = (count: number) =>
+  Array.from({ length: count }, (_, index) => ({
+    ...sampleDocument,
+    id: `C:\\BioDocs\\Browse\\lesson-${index}.pdf`,
+    fileName: `lesson-${index}.pdf`,
+    filePath: `C:\\BioDocs\\Browse\\lesson-${index}.pdf`,
+    parentPath: "C:\\BioDocs\\Browse",
+    parentFolderName: "Browse",
+    modifiedAt: new Date(Date.UTC(2026, 5, index + 1)).toISOString()
+  }));
+
 const createBrowseInvoke = (options: {
   imageFolders?: unknown[];
   documentFolders?: unknown[];
@@ -1018,8 +1029,32 @@ describe("App SQLite asset loading", () => {
 
     expect(await screen.findByRole("button", { name: "画像候補: image-0.jpg" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "画像候補: image-104.jpg" })).not.toBeInTheDocument();
-    expect(screen.getByText("105件中100件を表示")).toBeInTheDocument();
+    const initialCount = screen.getByText("105件中100件を表示");
+    const loadMoreButton = screen.getByRole("button", { name: "さらに表示" });
+    expect(initialCount).toBeInTheDocument();
+    expect(loadMoreButton.compareDocumentPosition(initialCount)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
     expect(invoke.mock.calls.some(([command]) => command === "scan_image_folder")).toBe(false);
+
+    fireEvent.click(loadMoreButton);
+
+    expect(await screen.findByRole("button", { name: "画像候補: image-104.jpg" })).toBeInTheDocument();
+    expect(screen.getByText("105件中105件を表示")).toBeInTheDocument();
+  });
+
+  it("loads more than the initial image search page when the query has matches", async () => {
+    const indexedImages = createIndexedImages(105);
+    const invoke = createBrowseInvoke({
+      imageFolders: [sampleSqliteFolder("image", "C:\\Images")],
+      imageAssets: indexedImages
+    });
+    const { default: App } = await importSqliteApp(invoke);
+
+    render(<App />);
+    fireEvent.change(screen.getByRole("textbox", { name: "候補検索" }), { target: { value: "image" } });
+
+    expect(await screen.findByRole("button", { name: "画像候補: image-0.jpg" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "画像候補: image-104.jpg" })).not.toBeInTheDocument();
+    expect(screen.getByText("105件中100件を表示")).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "さらに表示" }));
 
@@ -1041,6 +1076,28 @@ describe("App SQLite asset loading", () => {
     expect(await screen.findByRole("button", { name: "文書候補: photosynthesis.pdf" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "文書候補: cell-respiration.docx" })).toBeInTheDocument();
     expect(invoke.mock.calls.some(([command]) => command === "scan_document_folder")).toBe(false);
+  });
+
+  it("loads more than the initial document search page when the query has matches", async () => {
+    const indexedDocuments = createIndexedDocuments(105);
+    const invoke = createBrowseInvoke({
+      documentFolders: [sampleSqliteFolder("document", "C:\\BioDocs")],
+      documentAssets: indexedDocuments
+    });
+    const { default: App } = await importSqliteApp(invoke);
+
+    render(<App />);
+    fireEvent.change(screen.getByRole("combobox", { name: "検索対象" }), { target: { value: "documents" } });
+    fireEvent.change(screen.getByRole("textbox", { name: "候補検索" }), { target: { value: "lesson" } });
+
+    expect(await screen.findByRole("button", { name: "文書候補: lesson-0.pdf" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "文書候補: lesson-104.pdf" })).not.toBeInTheDocument();
+    expect(screen.getByText("105件中100件を表示")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "さらに表示" }));
+
+    expect(await screen.findByRole("button", { name: "文書候補: lesson-104.pdf" })).toBeInTheDocument();
+    expect(screen.getByText("105件中105件を表示")).toBeInTheDocument();
   });
 
   it("filters browse results by folder and searches within the selected folder", async () => {

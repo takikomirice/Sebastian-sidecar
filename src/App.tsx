@@ -84,7 +84,7 @@ import type { DocxImageAsset, DocumentAsset, DocumentFolder } from "./features/d
 import {
   createAssetBrowseFolders,
   filterAssetsByBrowseFolder,
-  getPagedBrowseAssets,
+  sortBrowseAssets,
   type AssetBrowseFolder
 } from "./features/files/fileBrowse";
 import {
@@ -147,6 +147,8 @@ const getDefaultDuplicateTargetCommentSetId = (
   commentSets: CommentSet[],
   selectedCommentSetId: string
 ): string => commentSets.find((commentSet) => commentSet.id !== selectedCommentSetId)?.id ?? DEFAULT_COMMENT_SET_ID;
+
+const getPagedResults = <Result,>(results: Result[], limit: number): Result[] => results.slice(0, Math.max(0, limit));
 
 const getImageParentFolderDisplayName = (image: ImageAsset): string => {
   if (image.parentFolderName === AGENT_ARTIFACT_FOLDER_NAME) {
@@ -707,19 +709,27 @@ function App() {
     () => sortCommentsForList(visibleComments.filter((comment) => matchesCommentQuery(comment, commentQuery))),
     [commentQuery, visibleComments]
   );
-  const imageSearchResults = useMemo(
+  const imageSearchMatches = useMemo(
     () =>
       isBrowseQuery
-        ? getPagedBrowseAssets(folderFilteredImages, browseResultLimit, assetSortMode)
+        ? sortBrowseAssets(folderFilteredImages, assetSortMode)
         : getImageSearchResults(folderFilteredImages, query, assetSortMode),
-    [assetSortMode, browseResultLimit, folderFilteredImages, isBrowseQuery, query]
+    [assetSortMode, folderFilteredImages, isBrowseQuery, query]
+  );
+  const imageSearchResults = useMemo(
+    () => getPagedResults(imageSearchMatches, browseResultLimit),
+    [browseResultLimit, imageSearchMatches]
+  );
+  const documentSearchMatches = useMemo<DocumentSearchResult[]>(
+    () =>
+      isBrowseQuery
+        ? sortBrowseAssets(folderFilteredDocuments, assetSortMode)
+        : getDocumentSearchResults(folderFilteredDocuments, query, documentTexts, assetSortMode),
+    [assetSortMode, documentTexts, folderFilteredDocuments, isBrowseQuery, query]
   );
   const documentSearchResults = useMemo<DocumentSearchResult[]>(
-    () =>
-      isBrowseQuery
-        ? getPagedBrowseAssets(folderFilteredDocuments, browseResultLimit, assetSortMode)
-        : getDocumentSearchResults(folderFilteredDocuments, query, documentTexts, assetSortMode),
-    [assetSortMode, browseResultLimit, documentTexts, folderFilteredDocuments, isBrowseQuery, query]
+    () => getPagedResults(documentSearchMatches, browseResultLimit),
+    [browseResultLimit, documentSearchMatches]
   );
 
   useEffect(() => {
@@ -2949,9 +2959,9 @@ function App() {
   const canSelectNextBrowseFolder = normalizedActiveBrowseFolderIndex < activeBrowseFolderPaths.length - 1;
   const activeBrowseTotal =
     searchTarget === "documents"
-      ? folderFilteredDocuments.length
+      ? documentSearchMatches.length
       : searchTarget === "images"
-        ? folderFilteredImages.length
+        ? imageSearchMatches.length
         : 0;
   const activeBrowseDisplayed =
     searchTarget === "documents"
@@ -3575,11 +3585,8 @@ function App() {
               画像候補はありません。検索語を短くするか、教材セットを切り替えるか、再読込してください。
             </p>
           ) : null}
-          {searchTarget !== "parts" && isBrowseQuery && activeBrowseTotal > 0 ? (
+          {searchTarget !== "parts" && activeBrowseTotal > 0 ? (
             <div className="browsePager">
-              <span>
-                {activeBrowseTotal}件中{activeBrowseDisplayed}件を表示
-              </span>
               {activeBrowseDisplayed < activeBrowseTotal ? (
                 <button
                   className="button"
@@ -3589,6 +3596,9 @@ function App() {
                   さらに表示
                 </button>
               ) : null}
+              <span>
+                {activeBrowseTotal}件中{activeBrowseDisplayed}件を表示
+              </span>
             </div>
           ) : null}
         </div>

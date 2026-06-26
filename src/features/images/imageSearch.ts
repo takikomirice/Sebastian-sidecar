@@ -2,8 +2,6 @@ import type { ImageAsset } from "../../types/image";
 import { sortAssets, type AssetSortMode } from "../files/assetSort";
 import { getQueryTerms, matchesAllQueryTerms, normalizeQueryText } from "../search/queryTerms";
 
-const IMAGE_RESULT_LIMIT = 20;
-
 const normalizeExtension = (value: string): string => {
   const normalizedValue = normalizeQueryText(value);
   return normalizedValue.startsWith(".") ? normalizedValue.slice(1) : normalizedValue;
@@ -31,4 +29,4 @@ export const getImageSearchResults = (
   images: ImageAsset[],
   query: string,
   sortMode?: AssetSortMode
-): ImageAsset[] => sortAssets(images.filter((image) => matchesImageQuery(image, query)), sortMode).slice(0, IMAGE_RESULT_LIMIT);
+): ImageAsset[] => sortAssets(images.filter((image) => matchesImageQuery(image, query)), sortMode);

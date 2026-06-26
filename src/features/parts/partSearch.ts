@@ -1,8 +1,8 @@
 import type { Part } from "../../types/part";
 import { getQueryTerms, matchesAllQueryTerms } from "../search/queryTerms";
 
-const NORMAL_RESULT_LIMIT = 3;
-const SEARCH_RESULT_LIMIT = 5;
+const NORMAL_RESULT_LIMIT = 20;
+const SEARCH_RESULT_LIMIT = 20;
 
 const compareOptionalIsoDesc = (left?: string, right?: string): number => {
   if (left && right) {

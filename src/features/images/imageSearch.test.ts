@@ -36,8 +36,8 @@ describe("imageSearch", () => {
     expect(matchesImageQuery(sampleImage(), "worksheet")).toBe(false);
   });
 
-  it("returns up to twenty matching images sorted by natural name order by default", () => {
-    const images = Array.from({ length: 22 }, (_, index) =>
+  it("returns all matching images sorted by natural name order by default", () => {
+    const images = Array.from({ length: 105 }, (_, index) =>
       sampleImage({
         id: `image-${index}`,
         fileName: `map-${index}.png`,
@@ -47,7 +47,7 @@ describe("imageSearch", () => {
       })
     );
 
-    expect(getImageSearchResults(images, "map")).toHaveLength(20);
+    expect(getImageSearchResults(images, "map")).toHaveLength(105);
     expect(getImageSearchResults(images, "map").map((image) => image.id).slice(0, 3)).toEqual([
       "image-0",
       "image-1",

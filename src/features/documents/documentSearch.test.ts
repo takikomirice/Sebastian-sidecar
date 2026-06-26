@@ -184,8 +184,8 @@ describe("documentSearch", () => {
     ]);
   });
 
-  it("returns up to twenty matching documents sorted by natural name order by default", () => {
-    const documents = Array.from({ length: 22 }, (_, index) =>
+  it("returns all matching documents sorted by natural name order by default", () => {
+    const documents = Array.from({ length: 105 }, (_, index) =>
       sampleDocument({
         id: `document-${index}`,
         fileName: `lesson-${index}.docx`,
@@ -195,7 +195,7 @@ describe("documentSearch", () => {
       })
     );
 
-    expect(getDocumentSearchResults(documents, "lesson")).toHaveLength(20);
+    expect(getDocumentSearchResults(documents, "lesson")).toHaveLength(105);
     expect(getDocumentSearchResults(documents, "lesson").map((document) => document.id).slice(0, 3)).toEqual([
       "document-0",
       "document-1",

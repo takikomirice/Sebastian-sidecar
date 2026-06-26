@@ -4,7 +4,6 @@ import { getQueryTerms, matchesAllQueryTerms, normalizeQueryText } from "../sear
 import type { DocumentAsset } from "./documentTypes";
 import { normalizeDocumentExtension } from "./documentTypes";
 
-const DOCUMENT_RESULT_LIMIT = 20;
 const BODY_SNIPPET_CONTEXT_LENGTH = 18;
 
 export type DocumentSearchResult = DocumentAsset & {
@@ -113,5 +112,5 @@ export const getDocumentSearchResults = (
       return textSnippet ? { ...document, textSnippet } : document;
     });
 
-  return sortAssets(results, sortMode).slice(0, DOCUMENT_RESULT_LIMIT);
+  return sortAssets(results, sortMode);
 };

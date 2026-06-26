@@ -86,15 +86,18 @@ describe("partSearch", () => {
     ]);
   });
 
-  it("returns up to three suggestions when the query is empty", () => {
-    const parts = [1, 2, 3, 4].map((index) =>
+  it("returns up to twenty suggestions when the query is empty", () => {
+    const parts = Array.from({ length: 22 }, (_, index) =>
       samplePart({
         id: `part-${index}`,
-        lastUsedAt: `2026-06-12T0${index}:00:00.000Z`
+        lastUsedAt: `2026-06-12T${String(index).padStart(2, "0")}:00:00.000Z`
       })
     );
 
-    expect(getPartSearchResults(parts, "").map((part) => part.id)).toEqual(["part-4", "part-3", "part-2"]);
+    const results = getPartSearchResults(parts, "");
+
+    expect(results).toHaveLength(20);
+    expect(results.map((part) => part.id).slice(0, 3)).toEqual(["part-21", "part-20", "part-19"]);
   });
 
   it("uses updatedAt as the fallback order for empty-query suggestions without lastUsedAt", () => {
@@ -107,7 +110,7 @@ describe("partSearch", () => {
     expect(getPartSearchResults(parts, "").map((part) => part.id)).toEqual(["new", "middle", "old"]);
   });
 
-  it("returns up to five matching parts and prioritizes favorites, last used, then updated time", () => {
+  it("prioritizes favorites, last used, then updated time in part search results", () => {
     const parts = [
       samplePart({ id: "recent", title: "問い A", lastUsedAt: "2026-06-12T00:00:00.000Z" }),
       samplePart({ id: "favorite-old", title: "問い B", isFavorite: true, updatedAt: "2026-06-09T00:00:00.000Z" }),
@@ -123,8 +126,24 @@ describe("partSearch", () => {
       "favorite-old",
       "recent",
       "unused-new",
-      "unused-old"
+      "unused-old",
+      "sixth"
     ]);
+  });
+
+  it("returns up to twenty matching parts when the query is not empty", () => {
+    const parts = [
+      ...Array.from({ length: 22 }, (_, index) =>
+        samplePart({
+          id: `part-${index}`,
+          title: `問い ${index}`,
+          updatedAt: `2026-06-${String(index + 1).padStart(2, "0")}T00:00:00.000Z`
+        })
+      ),
+      samplePart({ id: "unmatched", title: "説明" })
+    ];
+
+    expect(getPartSearchResults(parts, "問い")).toHaveLength(20);
   });
 
   it("orders search results by favorite, then lastUsedAt, then updatedAt", () => {

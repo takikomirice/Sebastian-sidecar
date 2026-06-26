@@ -814,7 +814,7 @@ textarea {
   display: flex;
   font-size: 0.66rem;
   gap: 6px;
-  justify-content: space-between;
+  justify-content: flex-start;
   padding: 5px;
 }
 
