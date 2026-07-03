@@ -3083,7 +3083,7 @@ function App() {
   );
 
   return (
-    <main className="appShell" onKeyDown={handleAppKeyDown}>
+    <main className={`appShell ${appMode === "comments" ? "commentModeShell" : ""}`} onKeyDown={handleAppKeyDown}>
       {bubbleMessage ? <StatusBubble key={bubbleMessage.id} bubble={bubbleMessage} /> : null}
       <div className="modeSwitcher" aria-label="表示モード">
         <button

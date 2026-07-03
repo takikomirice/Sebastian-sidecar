@@ -57,6 +57,12 @@ const getCommentPreview = (comment: CommentItem): string => {
   return body.length > 80 ? `${body.slice(0, 80)}...` : body;
 };
 
+const getCommentTooltip = (comment: CommentItem): string => {
+  const body = comment.body.trim();
+
+  return body.length === 0 ? "コメント本文なし" : body;
+};
+
 export const CommentsPanel = ({
   comments,
   commentSetDraftName,
@@ -255,6 +261,7 @@ export const CommentsPanel = ({
               aria-label={`コメント: ${getCommentPreview(comment)}`}
               className="commentRowBody"
               onClick={() => onSelect(comment)}
+              title={getCommentTooltip(comment)}
               type="button"
             >
               <span className="commentRowMain">

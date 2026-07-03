@@ -1,6 +1,9 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import App from "./App";
+
+const stylesCss = readFileSync("src/styles.css", "utf-8");
 
 const tauriCoreMock = vi.hoisted(() => ({
   convertFileSrc: vi.fn((filePath: string) => `asset://${filePath}`),
@@ -273,6 +276,59 @@ describe("App", () => {
     fireEvent.click(await screen.findByRole("button", { name: "コメントを削除" }));
 
     expect(await screen.findByText("このコメントセットにコメントはありません")).toBeInTheDocument();
+  });
+
+  it("uses the remaining window height for the comment list in comment mode", async () => {
+    render(<App />);
+    await waitForInitialAppLoad();
+
+    fireEvent.click(screen.getByRole("button", { name: "コメント" }));
+
+    const shell = screen.getByRole("main");
+    const commentPanel = screen.getByRole("region", { name: "コメント検索" });
+    const commentList = commentPanel.querySelector(".commentList");
+    const commentListRule = stylesCss.match(/\.commentList\s*\{[\s\S]*?\}/)?.[0] ?? "";
+
+    expect(shell).toHaveClass("commentModeShell");
+    expect(stylesCss).toMatch(/\.commentModeShell\s*\{[\s\S]*display:\s*flex;[\s\S]*height:\s*100vh;/);
+    expect(stylesCss).toMatch(/\.commentModeShell\s+\.commentPanel\s*\{[\s\S]*flex:\s*1 1 auto;/);
+    expect(commentList).toBeInstanceOf(HTMLElement);
+    expect(commentListRule).toContain("flex: 1 1 auto;");
+    expect(commentListRule).not.toContain("max-height");
+  });
+
+  it("renders compact one-line comment rows with the full body available on hover", async () => {
+    render(<App />);
+    await waitForInitialAppLoad();
+
+    fireEvent.click(screen.getByRole("button", { name: "コメント" }));
+    fireEvent.click(screen.getByRole("button", { name: "新規コメント" }));
+    const fullBody =
+      "観察結果と資料中の数値を結び付けて説明できています。次は理由を一文で整理して、結論をより短く書いてみましょう。";
+    fireEvent.change(screen.getByRole("textbox", { name: "コメント本文" }), {
+      target: { value: fullBody }
+    });
+    fireEvent.click(screen.getByRole("button", { name: "コメントを保存" }));
+
+    const commentButton = await screen.findByRole("button", {
+      name: "コメント: 観察結果と資料中の数値を結び付けて説明できています。次は理由を一文で整理して、結論をより短く書いてみましょう。"
+    });
+    const commentListRule = stylesCss.match(/\.commentList\s*\{[\s\S]*?\}/)?.[0] ?? "";
+    const commentRowRule = stylesCss.match(/\.commentRow\s*\{[\s\S]*?\}/)?.[0] ?? "";
+    const commentIconRule = stylesCss.match(/\.commentRow \.iconOnlyButton\s*\{[\s\S]*?\}/)?.[0] ?? "";
+    const commentButtonRule = stylesCss.match(/\.commentRowBody\s*\{[\s\S]*?\}/)?.[0] ?? "";
+    const commentTextRule = stylesCss.match(/\.commentRowMain strong\s*\{[\s\S]*?\}/)?.[0] ?? "";
+
+    expect(commentButton).toHaveAttribute("title", fullBody);
+    expect(commentListRule).toContain("align-content: start;");
+    expect(commentRowRule).toContain("min-height: 30px;");
+    expect(commentRowRule).toContain("padding: 1px 3px;");
+    expect(commentIconRule).toContain("height: 24px;");
+    expect(commentIconRule).toContain("padding: 0;");
+    expect(commentButtonRule).toContain("align-items: center;");
+    expect(commentTextRule).toContain("overflow: hidden;");
+    expect(commentTextRule).toContain("text-overflow: ellipsis;");
+    expect(commentTextRule).toContain("white-space: nowrap;");
   });
 
   it("does not save an empty comment body", async () => {
